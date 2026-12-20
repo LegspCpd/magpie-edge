@@ -23,7 +23,7 @@ import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
 const VERSION = "0.1.0-edge";
 
 /** Paths that write the deployment's documents: they need a store that keeps them. */
-const WRITE_PATHS = ["/api/provider", "/api/providers", "/api/groups", "/api/keys", "/api/settings"];
+const WRITE_PATHS = ["/api/provider", "/api/providers", "/api/groups", "/api/keys", "/api/settings", "/api/accounts"];
 
 export interface AppContext {
   request: Request;
@@ -77,7 +77,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
 
   const catalog = await loadCatalog(env);
-  if (env.store.persistent === false && WRITE_PATHS.some((prefix) => path.startsWith(prefix))) {
+  // A read is answered from the instance's own memory; only a write needs a
+  // store that keeps it.
+  const writes = req.method !== "GET" && req.method !== "HEAD" && WRITE_PATHS.some((prefix) => path.startsWith(prefix));
+  if (env.store.persistent === false && writes) {
     return json(
       {
         error: "this deployment has no persistent store bound: set the Blob binding (edge/README.md) before changing providers, groups, keys or settings",

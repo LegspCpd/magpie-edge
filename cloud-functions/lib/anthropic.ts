@@ -394,6 +394,9 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
 
   let index = 0;
   let open: "text" | "reasoning" | "tool" | undefined;
+  // A Chat stream can interleave two calls' arguments; each call keeps the
+  // block it was opened in.
+  const blockOfTool = new Map<number, number>();
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheRead = 0;
@@ -446,18 +449,26 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
         }
         open = "tool";
         sawTool = true;
+        blockOfTool.set(event.index, index);
         yield openBlock("tool", { id: event.id, name: event.name });
         break;
-      case "tool_args":
-        yield send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: event.delta } });
+      case "tool_args": {
+        const block = blockOfTool.get(event.index);
+        if (block === undefined) break;
+        yield send("content_block_delta", {
+          type: "content_block_delta",
+          index: block,
+          delta: { type: "input_json_delta", partial_json: event.delta },
+        });
         break;
-      case "tool_end":
-        if (open === "tool") {
-          yield closeBlock();
-          open = undefined;
-          index += 1;
-        }
+      }
+      case "tool_end": {
+        const block = blockOfTool.get(event.index);
+        if (block === undefined) break;
+        yield send("content_block_stop", { type: "content_block_stop", index: block });
+        blockOfTool.delete(event.index);
         break;
+      }
       case "usage":
         inputTokens = event.usage.input ?? inputTokens;
         outputTokens = event.usage.output ?? outputTokens;
@@ -474,7 +485,7 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
         yield send("message_delta", {
           type: "message_delta",
           delta: { stop_reason: anthropicStopOf(event.finish, open === "tool" || sawTool) },
-          usage: { output_tokens: outputTokens },
+          usage: { input_tokens: inputTokens, output_tokens: outputTokens },
         });
         yield send("message_stop", { type: "message_stop" });
         break;

@@ -82,10 +82,18 @@ export async function importAccount(store: Store, input: ImportInput, now: numbe
     importedAt: now,
   };
 
-  await store.put(accountKey(vendor.id, account.id), account);
-  const index = await store.get(`${PREFIX}index.json`).catch(() => undefined);
-  const refs = Array.isArray(index) ? index.filter((ref): ref is string => typeof ref === "string") : [];
+  // The index is read before anything is written: a failed read is unknown,
+  // and writing from an empty list would drop every other account.
+  let refs: string[];
+  try {
+    const index = await store.get(`${PREFIX}index.json`);
+    refs = Array.isArray(index) ? index.filter((ref): ref is string => typeof ref === "string") : [];
+  } catch {
+    return { ok: false, status: 503, error: "the account list could not be read, so nothing was imported" };
+  }
+
   const ref = accountKey(vendor.id, account.id);
+  await store.put(ref, account);
   await store.put(`${PREFIX}index.json`, [...refs.filter((existing) => existing !== ref), ref]);
   return { ok: true, account, vendor };
 }
@@ -126,17 +134,57 @@ export function providerOf(vendor: VendorSpec, account: Account): Provider {
  */
 export async function refreshAccounts(store: Store, env: Env): Promise<{ saved: number; errors: string[] }> {
   const accounts = await listAccounts(store);
+  const backoff = await readBackoff(store);
   let saved = 0;
   const errors: string[] = [];
   for (const account of accounts) {
     if (!needsRefresh(account, env.now())) continue;
+    const key = `${account.vendor}/${account.id}`;
+    if ((backoff[key] ?? 0) > env.now()) continue;
+
     const result = await refreshAccount(account, env);
-    if (result.error) errors.push(result.error);
+    if (result.error) {
+      errors.push(result.error);
+      // A refusal costs a vendor call and up to twenty seconds; the next
+      // request must not pay it again.
+      backoff[key] = env.now() + 10 * 60_000;
+      continue;
+    }
     if (!result.changed) continue;
-    await store.put(accountKey(result.account.vendor, result.account.id), result.account);
+
+    // The vendor has already rotated the refresh token: the new pair is
+    // written before it is served, and a failed write is said out loud rather
+    // than leaving a sign-in the vendor has invalidated.
+    let written = false;
+    for (let attempt = 0; attempt < 2 && !written; attempt += 1) {
+      try {
+        await store.put(accountKey(result.account.vendor, result.account.id), result.account);
+        written = true;
+      } catch {
+        written = false;
+      }
+    }
+    if (!written) {
+      errors.push(`${account.vendor}: the renewed sign-in could not be saved; import it again`);
+      backoff[key] = env.now() + 10 * 60_000;
+      continue;
+    }
+    delete backoff[key];
     saved += 1;
   }
+  await writeBackoff(store, backoff);
   return { saved, errors };
+}
+
+const BACKOFF = `${PREFIX}backoff.json`;
+
+async function readBackoff(store: Store): Promise<Record<string, number>> {
+  const raw = await store.get(BACKOFF).catch(() => undefined);
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, number>) : {};
+}
+
+async function writeBackoff(store: Store, backoff: Record<string, number>): Promise<void> {
+  await store.put(BACKOFF, backoff).catch(() => undefined);
 }
 
 /** Every account, as the providers the gateway routes to. One per vendor: the first account wins. */

@@ -252,3 +252,121 @@ function fromArray(events: IrStreamEvent[]): AsyncIterable<IrStreamEvent> {
   }
   return run();
 }
+
+describe("the second review's findings", () => {
+  it("keeps a provider's stored headers when the editor saves without values", async () => {
+    const store = new MemoryStore();
+    await store.put("providers.json", [
+      {
+        id: "grok",
+        name: "Grok",
+        base: { chat: "https://cli-chat-proxy.grok.com/v1" },
+        api: "chat",
+        key: "tok",
+        models: [{ id: "grok-4.7" }],
+        enabled: true,
+        headers: { "x-grok-client-identifier": "grok-shell", "x-secret-thing": "keep-me" },
+      },
+    ]);
+
+    // The editor is drawn from the card, which lists names and no values.
+    const res = await handle({
+      request: new Request("https://gw.example/api/provider/save", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ id: "grok", name: "Grok", headers: {} }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY },
+      store,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, any>;
+    // The page assigns this to its list and draws it.
+    expect(Array.isArray(body.providers)).toBe(true);
+
+    const saved = (await store.get("providers.json")) as Record<string, any>[];
+    expect(saved[0].headers["x-grok-client-identifier"]).toBe("grok-shell");
+    expect(saved[0].headers["x-secret-thing"]).toBe("keep-me");
+  });
+
+  it("puts back a masked value inside reasoning, not only text", async () => {
+    const masks = new Map([["«magpie:1»", "sk-live-abcdef123456"]]);
+    const hooks = activeHooks(BUILTINS, { maskSecrets: true });
+    const events: IrStreamEvent[] = [
+      { type: "reasoning", text: "thinking about «magpie:" },
+      { type: "reasoning", text: "1» now" },
+      { type: "finish", finish: "stop" },
+    ];
+    let reasoning = "";
+    for await (const event of restoreEvents(fromArray(events), hooks, { masks })) {
+      if (event.type === "reasoning") reasoning += event.text;
+    }
+    expect(reasoning).toContain("sk-live-abcdef123456");
+    expect(reasoning).not.toContain("magpie:");
+  });
+
+  it("routes interleaved tool arguments to their own Anthropic blocks", async () => {
+    const { writeAnthropicStream } = await import("../cloud-functions/lib/anthropic.js");
+    const events: IrStreamEvent[] = [
+      { type: "tool_start", index: 0, id: "t0", name: "read" },
+      { type: "tool_start", index: 1, id: "t1", name: "write" },
+      { type: "tool_args", index: 0, delta: '{"p":' },
+      { type: "tool_args", index: 1, delta: '{"q":' },
+      { type: "tool_args", index: 0, delta: '"a"}' },
+      { type: "tool_end", index: 0 },
+      { type: "tool_end", index: 1 },
+      { type: "finish", finish: "tool_calls" },
+    ];
+    const frames: string[] = [];
+    for await (const chunk of writeAnthropicStream(fromArray(events), "m", "msg_1")) frames.push(new TextDecoder().decode(chunk));
+    const text = frames.join("");
+    // Each delta names the block of the call it belongs to.
+    expect(text).toContain('"index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"p\\":"}');
+    expect(text).toContain('"index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"q\\":"}');
+  });
+
+  it("keeps a provider saved in the store above an account of the same id", async () => {
+    const { loadCatalog } = await import("../cloud-functions/lib/config.js");
+    const { importAccount } = await import("../cloud-functions/lib/vendors/accounts.js");
+    const store = new MemoryStore();
+    await importAccount(store, { vendor: "qoder", key: "account-token" }, Date.now());
+    await store.put("providers.json", [
+      { id: "qoder", name: "Qoder (mine)", base: { chat: "https://my.qoder.example/v1" }, api: "chat", key: "my-key", models: [{ id: "qwen3.8-max-preview" }], enabled: true },
+    ]);
+    const catalog = await loadCatalog({ vars: {}, store, upstream: (async () => new Response("{}")) as unknown as typeof fetch, now: () => Date.now() });
+    const qoder = catalog.providers.find((provider) => provider.id === "qoder");
+    expect(qoder?.base.chat).toBe("https://my.qoder.example/v1");
+  });
+
+  it("refuses an import when the account list cannot be read", async () => {
+    const { importAccount } = await import("../cloud-functions/lib/vendors/accounts.js");
+    const broken = new MemoryStore();
+    const realGet = broken.get.bind(broken);
+    broken.get = async (name: string) => {
+      if (name === "accounts/index.json") throw new Error("blob unavailable");
+      return realGet(name);
+    };
+    const result = await importAccount(broken, { vendor: "grok", key: "tok" }, Date.now());
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe(503);
+  });
+
+  it("lets a read through, and refuses a write, when no store is bound", async () => {
+    const store = new MemoryStore();
+    (store as { persistent?: boolean }).persistent = false;
+    const read = await handle({ request: new Request("https://gw.example/api/models", { headers: { authorization: `Bearer ${KEY}` } }), env: { MAGPIE_KEYS: KEY }, store });
+    expect(read.status).toBe(200);
+    const write = await handle({
+      request: new Request("https://gw.example/api/accounts/import", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ vendor: "grok", key: "tok" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY },
+      store,
+    });
+    expect(write.status).toBe(503);
+    const body = (await write.json()) as Record<string, any>;
+    expect(body.code).toBe("no_store");
+  });
+});

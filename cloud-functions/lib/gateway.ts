@@ -22,6 +22,7 @@ import { newRecordId, recordUsage } from "./usage.js";
 import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, Protocol } from "./types.js";
 import { keyAllows } from "./keys.js";
 import { loadSettings } from "./ui.js";
+import { refreshAccounts } from "./vendors/accounts.js";
 import { BUILTINS, activeHooks, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
@@ -45,9 +46,10 @@ export async function handleCompletion(
   req: Request,
   env: Env,
   from: Protocol,
-  catalog: Catalog,
+  catalogIn: Catalog,
   caller: Caller,
 ): Promise<Response> {
+  let catalog: Catalog = catalogIn;
   const started = env.now();
   const body = await readJson(req);
   if (!body.ok) return errorResponse(from, body.status, body.message);
@@ -77,6 +79,16 @@ export async function handleCompletion(
     // A settings file that cannot be read means the defaults, never "run the
     // plugin anyway".
     replyHooks = [];
+  }
+
+  // A sign-in about to expire is renewed here, on the path that uses it, and
+  // not on every catalog load: an anonymous request to /v1/models must not
+  // reach a vendor's token endpoint (or wait on one).
+  const refreshed = await refreshAccounts(env.store, env).catch(() => ({ saved: 0, errors: [] as string[] }));
+  if (refreshed.saved > 0) {
+    // The renewed provider is the one this request routes to.
+    const again = await import("./config.js").then((module) => module.loadCatalog(env)).catch(() => undefined);
+    if (again) catalog = again;
   }
 
   const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
@@ -329,31 +341,29 @@ export async function* restoreEvents(
     return;
   }
   const longest = Math.max(...[...ctx.masks.keys()].map((placeholder) => placeholder.length), 0);
-  for (const field of ["text", "reasoning"] as const) {
-    // Each field is buffered on its own: a placeholder's halves can arrive as
-    // two deltas of the same field, never across two different ones.
-    let held = "";
-    for await (const event of events) {
-      observe(event);
-      if (event.type === "tool_args") {
-        yield { ...event, delta: runAfterReply(hooks, event.delta, ctx) };
-        continue;
-      }
-      if (event.type !== field) {
-        if (held) yield { type: field, text: runAfterReply(hooks, held, ctx) } as IrStreamEvent;
-        held = "";
-        yield event;
-        continue;
-      }
-      held += event.text;
-      const cut = safeCut(held, longest);
-      if (cut > 0) {
-        const ready = held.slice(0, cut);
-        held = held.slice(cut);
-        yield { type: field, text: runAfterReply(hooks, ready, ctx) } as IrStreamEvent;
-      }
+  // One pass, one buffer per field: a placeholder's halves arrive as two
+  // deltas of the same field, and each field is flushed when the stream ends.
+  const held: Record<"text" | "reasoning", string> = { text: "", reasoning: "" };
+  for await (const event of events) {
+    observe(event);
+    if (event.type === "tool_args") {
+      yield { ...event, delta: runAfterReply(hooks, event.delta, ctx) };
+      continue;
     }
-    if (held) yield { type: field, text: runAfterReply(hooks, held, ctx) } as IrStreamEvent;
+    if (event.type !== "text" && event.type !== "reasoning") {
+      yield event;
+      continue;
+    }
+    const field = event.type;
+    held[field] += event.text;
+    const cut = safeCut(held[field], longest);
+    if (cut <= 0) continue;
+    const ready = held[field].slice(0, cut);
+    held[field] = held[field].slice(cut);
+    yield { type: field, text: runAfterReply(hooks, ready, ctx) } as IrStreamEvent;
+  }
+  for (const field of ["text", "reasoning"] as const) {
+    if (held[field]) yield { type: field, text: runAfterReply(hooks, held[field], ctx) } as IrStreamEvent;
   }
 }
 

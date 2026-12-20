@@ -75,14 +75,17 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
     api: (typeof input.api === "string" ? input.api : shaped.api) as Provider["api"],
     key: typeof input.key === "string" && input.key.length > 0 ? input.key : shaped.key,
     auth: (typeof input.auth === "string" ? input.auth : shaped.auth) as Provider["auth"],
-    headers: (input.headers as Record<string, string> | undefined) ?? shaped.headers,
+    headers: mergeHeaders(shaped.headers, input.headers, input.removeHeaders),
     models,
     enabled: input.enabled !== false,
   };
 
   const others = pool.providers.filter((provider) => provider.id !== id);
-  await env.store.put("providers.json", [...others, next]);
-  return json({ provider: { id: next.id, name: next.name, enabled: next.enabled, models: next.models.map((model) => model.id) } });
+  const saved = [...others, next];
+  await env.store.put("providers.json", saved);
+  // The page assigns the answer to its list and draws it, so a write answers
+  // with the list itself (`providers.providers` in app.js).
+  return json({ providers: saved.map((provider) => ({ id: provider.id, name: provider.name, enabled: provider.enabled, models: provider.models.map((model) => model.id) })) });
 }
 
 async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean): Promise<Response> {
@@ -90,7 +93,34 @@ async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean
   if (!id) return json({ error: "no provider named" }, 400);
   const next = pool.providers.filter((provider) => provider.id !== id);
   await env.store.put("providers.json", next);
-  return json({ ok: true, deleted: id });
+  return json({ providers: next.map((provider) => ({ id: provider.id, name: provider.name, enabled: provider.enabled, models: provider.models.map((model) => model.id) })) });
+}
+
+/**
+ * The headers a save leaves behind.
+ *
+ * The editor is drawn from the card, which lists header *names* and no values
+ * (a value can be a credential), so its draft carries every name with an empty
+ * value and `headersOf()` sends only the rows that have one. Treating that as
+ * "no headers" would erase the vendor's own client headers and the operator's
+ * credentials on every save, so a name with no value keeps what is stored, and
+ * a header is removed only by naming it in `removeHeaders`.
+ */
+export function mergeHeaders(
+  stored: Record<string, string> | undefined,
+  incoming: unknown,
+  remove: unknown,
+): Record<string, string> | undefined {
+  const out: Record<string, string> = { ...(stored ?? {}) };
+  if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
+    for (const [name, value] of Object.entries(incoming as Record<string, unknown>)) {
+      if (typeof value === "string" && value.length > 0) out[name] = value;
+    }
+  }
+  if (Array.isArray(remove)) {
+    for (const name of remove) if (typeof name === "string") delete out[name];
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
