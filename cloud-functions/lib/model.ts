@@ -33,25 +33,36 @@ export function canonicalRef(ref: string): string {
   return ref.trim().replace(/\[1m\]$/i, "");
 }
 
-export function resolveModel(ref: string, providers: Provider[], groups: Group[]): ResolvedModel {
+export function resolveModel(ref: string, providers: Provider[], groups: Group[], seen: Set<string> = new Set()): ResolvedModel {
   const asked = ref;
   const clean = canonicalRef(ref);
   if (clean.length === 0) return { asked, error: "the request names no model", targets: [] };
 
   if (clean.startsWith(GROUP_PREFIX)) {
-    const group = groups.find((g) => g.id === canonicalRef(clean.slice(GROUP_PREFIX.length)));
+    const id = canonicalRef(clean.slice(GROUP_PREFIX.length));
+    if (seen.has(id)) {
+      // A group in itself, however deep: the Go app refuses the loop when it
+      // saves one, and a file written by hand is cut here.
+      return { asked, error: `routing group ${id} is in itself`, targets: [] };
+    }
+    const group = groups.find((g) => g.id === id);
     if (!group) return { asked, error: `no routing group is named ${clean}`, targets: [] };
+    const inner = new Set([...seen, id]);
     const targets: Target[] = [];
+    let nestedError: string | undefined;
     for (const member of group.members) {
       if (member.startsWith(GROUP_PREFIX)) {
-        const nested = resolveModel(member, providers, groups);
+        const nested = resolveModel(member, providers, groups, inner);
+        if (nested.error) nestedError = nested.error;
         targets.push(...nested.targets);
         continue;
       }
       const hit = providerModel(member, providers);
       if (hit) targets.push(hit);
     }
-    if (targets.length === 0) return { asked, error: `group ${group.id} has no provider that serves its members now`, targets: [], group };
+    if (targets.length === 0) {
+      return { asked, error: nestedError ?? `group ${group.id} has no provider that serves its members now`, targets: [], group };
+    }
     return { asked, targets, group };
   }
 

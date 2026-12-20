@@ -42,6 +42,8 @@ async function store(): Promise<Store> {
 }
 
 class MemoryFallback implements Store {
+  /** Nothing here outlives the instance: the gateway refuses writes to it. */
+  readonly persistent = false;
   private readonly docs = new Map<string, unknown>();
   async get(name: string) {
     return this.docs.get(name);

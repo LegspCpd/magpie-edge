@@ -11,7 +11,7 @@
 import { json, readJson } from "./http.js";
 import type { GatewayKey, Group, Provider, Store } from "./types.js";
 import type { Settings } from "./settings.js";
-import { defaultSettings, saveSettings } from "./settings.js";
+import { defaultSettings, saveSettings, settingsFromEnv } from "./settings.js";
 import { PRESETS } from "./presets.js";
 
 export interface Catalog {
@@ -48,19 +48,26 @@ export function settingsForUI(settings: Settings): Record<string, unknown> {
   return { ...settings } as Record<string, unknown>;
 }
 
-export async function loadSettings(env: { store: Store }): Promise<Settings> {
-  const stored = await env.store.get("settings.json").catch(() => undefined);
+export async function loadSettings(env: { store: Store; vars?: Record<string, string | undefined> }): Promise<Settings> {
   const base = defaultSettings();
-  if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-    return { ...base, ...(stored as Settings) };
-  }
-  return base;
+  const fromEnv = settingsFromEnv(env.vars?.["MAGPIE_SETTINGS"]) ?? {};
+  const stored = await env.store.get("settings.json").catch(() => undefined);
+  const fromStore = stored && typeof stored === "object" && !Array.isArray(stored) ? (stored as Settings) : {};
+  // Defaults, then MAGPIE_SETTINGS, then the file the operator saved: a field
+  // the UI switched must not be undone by the deployment's own variables.
+  return { ...base, ...fromEnv, ...fromStore };
 }
 
-/** `GET /api/settings` — the Settings page's own read. */
+/**
+ * `GET /api/settings` — the settings document itself, flat.
+ *
+ * The page assigns the whole answer to its `prefs` (`loadSettings()` in
+ * app.js) and reads `theme`, `builtins`, `gatewayOn` off it, so a `{settings}`
+ * wrapper would leave every field undefined.
+ */
 export async function settingsRoute(env: { store: Store }): Promise<Response> {
   const settings = await loadSettings(env);
-  return json({ settings: settingsForUI(settings), settingsJSON: settingsForUI(settings) });
+  return json(settingsForUI(settings));
 }
 
 /** `POST /api/settings` — one field at a time, as the page sends it. */
@@ -69,9 +76,11 @@ export async function settingsWrite(req: Request, env: { store: Store }): Promis
   if (!body.ok) return json({ error: body.message }, body.status);
   const patch = body.value as Record<string, unknown>;
   const current = await loadSettings(env);
+  // A write may carry the whole document (the page posts back what it read),
+  // so an unknown field survives as it is.
   const next = { ...current, ...patch } as Settings;
   await saveSettings(env.store, next);
-  return json({ settings: settingsForUI(next) });
+  return json(settingsForUI(next));
 }
 
 /** `GET /api/providers` — the Providers page's cards, keys masked. */
@@ -111,13 +120,20 @@ export function providerCard(provider: Provider): Record<string, unknown> {
     catalog: "",
     website: "",
     keysUrl: "",
-    // A masked key: enough for the card to say one is set, never the key.
-    key: provider.key ? `${provider.key.slice(0, 4)}…${provider.key.slice(-4)}` : "",
-    hasKey: Boolean(provider.key),
+    // The page reads `p.key.set` (is there one) and `p.key.masked` (the eye's
+    // label); the key itself is only ever handed to an admin, by
+    // /api/provider/key.
+    key: {
+      set: Boolean(provider.key),
+      masked: provider.key ? `${provider.key.slice(0, 4)}…${provider.key.slice(-4)}` : "",
+    },
     enabled: provider.enabled,
     models: provider.models.map((model) => model.id),
     modelList: provider.models.map((model) => ({ id: model.id, name: model.name ?? model.id, api: model.api ?? "" })),
-    headers: provider.headers ?? {},
+    // An extra header can be a credential (an Authorization the operator
+    // saved), so the card lists the names it sets and never their values, and
+    // a credential-bearing name is left out entirely.
+    headers: headerNames(provider.headers ?? {}),
     searches: false,
     pinUpstream: false,
     unredacted: false,
@@ -128,6 +144,16 @@ export function providerCard(provider: Provider): Record<string, unknown> {
     // Serverless: no local network, no mTLS, no keychain.
     local: false,
   };
+}
+
+/** Header names a card may show: never one that carries a credential. */
+export function headerNames(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of Object.keys(headers)) {
+    if (/authorization|api-key|apikey|cookie|token|secret|signature/i.test(name)) continue;
+    out[name] = "";
+  }
+  return out;
 }
 
 function hostOf(provider: Provider): string {
@@ -208,7 +234,11 @@ export const UI_SERVED: readonly string[] = [
   "providers/arrange",
   "groups/template",
   "groups/patterns",
+  "groups/save",
+  "provider/save",
+  "provider/delete",
+  "provider/test",
 ];
 
 /** The paths in `UI_SERVED` that answer a POST rather than a GET. */
-export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings"];
+export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings", "groups/save", "provider/save", "provider/delete", "provider/test"];

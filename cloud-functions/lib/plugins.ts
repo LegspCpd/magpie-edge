@@ -52,7 +52,26 @@ export const BUILTINS: readonly Plugin[] = [
       beforeRequest(ir, ctx) {
         for (const message of ir.messages) {
           for (const part of message.parts) {
-            if (part.type === "text") part.text = maskText(part.text, ctx.masks);
+            switch (part.type) {
+              case "text":
+                part.text = maskText(part.text, ctx.masks);
+                break;
+              case "reasoning":
+                part.text = maskText(part.text, ctx.masks);
+                break;
+              case "tool_result":
+                // A file a tool read is where a secret usually comes from: the
+                // result carries it, not the user's own turn.
+                for (const inner of part.parts) {
+                  if (inner.type === "text") inner.text = maskText(inner.text, ctx.masks);
+                }
+                break;
+              case "tool_call":
+                part.arguments = maskText(part.arguments, ctx.masks);
+                break;
+              case "image":
+                break;
+            }
           }
         }
         ir.system = ir.system.map((block) => maskText(block, ctx.masks));

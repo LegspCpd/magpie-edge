@@ -18,24 +18,37 @@ export interface Catalog {
   providers: Provider[];
   groups: Group[];
   keys: GatewayKey[];
+  /**
+   * A document could not be read: what is here is the environment's, which is
+   * not the whole configuration. A write while this is set would drop the
+   * document's entries, so it is refused (the code standards' "a failed read
+   * means unknown").
+   */
+  unknown?: boolean;
 }
 
 export async function loadCatalog(env: Env): Promise<Catalog> {
-  const [storedProviders, storedGroups, storedKeysDoc] = await Promise.all([
-    env.store.get("providers.json").catch(() => undefined),
-    env.store.get("groups.json").catch(() => undefined),
-    env.store.get("keys.json").catch(() => undefined),
+  const [storedProviders, storedGroups, storedKeysDoc] = await Promise.allSettled([
+    env.store.get("providers.json"),
+    env.store.get("groups.json"),
+    env.store.get("keys.json"),
   ]);
+  const unknown = [storedProviders, storedGroups, storedKeysDoc].some((read) => read.status === "rejected");
+  const doc = (read: PromiseSettledResult<unknown>): unknown =>
+    read.status === "fulfilled" ? read.value : undefined;
 
-  const providers = mergeProviders(providersFromStore(storedProviders), providersFromEnv(env.vars["MAGPIE_PROVIDERS"]));
-  const groups = mergeGroups(groupsFromStore(storedGroups), groupsFromEnv(env.vars["MAGPIE_GROUPS"]));
-  const keys = [...storedKeys(storedKeysDoc), ...keysFromEnv(env.vars["MAGPIE_KEYS"])];
-  return { providers, groups, keys };
+  // The environment is the floor and the store is the ceiling: a provider the
+  // user saved from the UI must survive the next load, even when the same id
+  // came from MAGPIE_PROVIDERS.
+  const providers = mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersFromStore(doc(storedProviders)));
+  const groups = mergeGroups(groupsFromEnv(env.vars["MAGPIE_GROUPS"]), groupsFromStore(doc(storedGroups)));
+  const keys = [...keysFromEnv(env.vars["MAGPIE_KEYS"]), ...storedKeys(doc(storedKeysDoc))];
+  return { providers, groups, keys, unknown };
 }
 
-function mergeProviders(fromStore: Provider[], fromEnv: Provider[]): Provider[] {
-  const out = [...fromStore];
-  for (const provider of fromEnv) {
+function mergeProviders(base: Provider[], over: Provider[]): Provider[] {
+  const out = [...base];
+  for (const provider of over) {
     const index = out.findIndex((p) => p.id === provider.id);
     if (index >= 0) out[index] = provider;
     else out.push(provider);
@@ -43,9 +56,9 @@ function mergeProviders(fromStore: Provider[], fromEnv: Provider[]): Provider[] 
   return out;
 }
 
-function mergeGroups(fromStore: Group[], fromEnv: Group[]): Group[] {
-  const out = [...fromStore];
-  for (const group of fromEnv) {
+function mergeGroups(base: Group[], over: Group[]): Group[] {
+  const out = [...base];
+  for (const group of over) {
     const index = out.findIndex((g) => g.id === group.id);
     if (index >= 0) out[index] = group;
     else out.push(group);

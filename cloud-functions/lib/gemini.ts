@@ -31,6 +31,9 @@ function textOfParts(parts: unknown): IrContentPart[] {
 export function parseGeminiRequest(body: unknown): IrRequest {
   const b = asObject(body);
   const system: string[] = [];
+  // Gemini names a result by its function, not by the id a call carried, so
+  // each name is remembered with the id it was called under.
+  const idByName = new Map<string, string>();
   const systemParts = asObject(b.systemInstruction ?? b.system_instruction).parts;
   for (const part of textOfParts(systemParts)) if (part.type === "text") system.push(part.text);
 
@@ -54,19 +57,18 @@ export function parseGeminiRequest(body: unknown): IrRequest {
       }
       const call = asObject(part.functionCall ?? part.function_call);
       if (call.name) {
-        parts.push({
-          type: "tool_call",
-          id: str(call.id) ?? `call_${parts.length}`,
-          name: str(call.name) ?? "",
-          arguments: JSON.stringify(call.args ?? {}),
-        });
+        const name = str(call.name) ?? "";
+        const id = str(call.id) ?? `call_${parts.length}`;
+        idByName.set(name, id);
+        parts.push({ type: "tool_call", id, name, arguments: JSON.stringify(call.args ?? {}) });
         continue;
       }
       const response = asObject(part.functionResponse ?? part.function_response);
       if (response.name) {
+        const name = str(response.name) ?? "";
         parts.push({
           type: "tool_result",
-          toolCallId: str(response.id) ?? str(response.name) ?? "",
+          toolCallId: str(response.id) ?? idByName.get(name) ?? name,
           parts: [{ type: "text", text: JSON.stringify(response.response ?? {}) }],
         });
       }
@@ -107,6 +109,9 @@ export function parseGeminiRequest(body: unknown): IrRequest {
 
 export function buildGeminiRequest(ir: IrRequest, model: string): Json {
   const contents: Json[] = [];
+  // A result answers the call it came from, and Gemini matches the two by
+  // function name, so each id is remembered with the name it was called under.
+  const nameById = new Map<string, string>();
   for (const message of ir.messages) {
     const parts: Json[] = [];
     for (const part of message.parts) {
@@ -121,12 +126,13 @@ export function buildGeminiRequest(ir: IrRequest, model: string): Json {
           if (part.text) parts.push({ text: part.text, thought: true, ...(part.signature ? { thoughtSignature: part.signature } : {}) });
           break;
         case "tool_call":
+          nameById.set(part.id, part.name);
           parts.push({ functionCall: { name: part.name, args: safeJson(part.arguments) } });
           break;
         case "tool_result":
           parts.push({
             functionResponse: {
-              name: part.toolCallId,
+              name: nameById.get(part.toolCallId) ?? part.toolCallId,
               response: { content: part.parts.map((p) => (p.type === "text" ? p.text : "[image]")).join("\n") },
             },
           });
@@ -306,6 +312,9 @@ export async function* writeGeminiStream(events: AsyncIterable<IrStreamEvent>, m
     encoder.encode(`data: ${JSON.stringify({ candidates: [candidate], ...(usage ? { usageMetadata: usage } : {}), modelVersion: model })}\n\n`);
 
   let sawTool = false;
+  // Arguments stream as JSON fragments; Gemini wants one whole call, so each
+  // call's fragments are held until its `tool_end`.
+  const pending = new Map<number, { name: string; args: string }>();
   for await (const event of events) {
     switch (event.type) {
       case "text":
@@ -316,11 +325,20 @@ export async function* writeGeminiStream(events: AsyncIterable<IrStreamEvent>, m
         break;
       case "tool_start":
         sawTool = true;
-        yield chunk({ content: { role: "model", parts: [{ functionCall: { name: event.name, args: {} } }] }, index: 0 });
+        pending.set(event.index, { name: event.name, args: "" });
         break;
-      case "tool_args":
-        yield chunk({ content: { role: "model", parts: [{ functionCall: { name: "", args: safeJson(event.delta) } }] }, index: 0 });
+      case "tool_args": {
+        const call = pending.get(event.index);
+        if (call) call.args += event.delta;
         break;
+      }
+      case "tool_end": {
+        const call = pending.get(event.index);
+        if (!call) break;
+        pending.delete(event.index);
+        yield chunk({ content: { role: "model", parts: [{ functionCall: { name: call.name, args: safeJson(call.args) } }] }, index: 0 });
+        break;
+      }
       case "usage":
         yield chunk(
           { content: { role: "model", parts: [] }, index: 0 },

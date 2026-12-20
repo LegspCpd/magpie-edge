@@ -2,8 +2,7 @@
  * OpenAI Responses, both directions.
  *
  * Codex speaks Responses; magpie answers it on chat and Anthropic providers
- * by translating here. The read side also serves `GET /v1/responses` (a
- * stored response) as far as the gateway can without one.
+ * by translating here.
  */
 import type { IrContentPart, IrMessage, IrPart, IrRequest, IrResponse, IrStreamEvent, IrToolCall, IrUsage } from "./ir.js";
 import { imageFromUrl, normaliseParameters } from "./ir.js";
@@ -48,24 +47,26 @@ export function parseResponsesRequest(body: unknown): IrRequest {
       const item = asObject(raw);
       const type = str(item.type);
       if (type === "function_call") {
-        messages.push({
-          role: "assistant",
-          parts: [
-            {
-              type: "tool_call",
-              id: str(item.call_id) ?? str(item.id) ?? "",
-              name: str(item.name) ?? "",
-              arguments: str(item.arguments) ?? "{}",
-            },
-          ],
-        });
+        const call: IrPart = {
+          type: "tool_call",
+          id: str(item.call_id) ?? str(item.id) ?? "",
+          name: str(item.name) ?? "",
+          arguments: str(item.arguments) ?? "{}",
+        };
+        // Responses lists a batch as one item per call; Chat wants the whole
+        // batch in one assistant turn, followed by its results.
+        const last = messages[messages.length - 1];
+        if (last && last.role === "assistant" && last.parts.every((part) => part.type === "tool_call" || part.type === "reasoning")) {
+          last.parts.push(call);
+        } else {
+          messages.push({ role: "assistant", parts: [call] });
+        }
         continue;
       }
       if (type === "function_call_output") {
         const output = item.output;
-        const parts: IrContentPart[] =
-          typeof output === "string" ? [{ type: "text", text: output }] : contentParts(output);
-        messages.push({ role: "user", parts: [{ type: "tool_result", toolCallId: str(item.call_id) ?? "", parts }] });
+        const parts: IrContentPart[] = typeof output === "string" ? [{ type: "text", text: output }] : contentParts(output);
+        pushUser(messages, { type: "tool_result", toolCallId: str(item.call_id) ?? "", parts });
         continue;
       }
       const role = str(item.role) ?? (type === "message" ? str(item.role) : undefined) ?? "user";
@@ -78,7 +79,8 @@ export function parseResponsesRequest(body: unknown): IrRequest {
       const reasoning = str(item.reasoning_content) ?? str(asObject(item.reasoning).text);
       if (reasoning) parts.unshift({ type: "reasoning", text: reasoning });
       if (parts.length === 0) continue;
-      messages.push({ role: role === "assistant" ? "assistant" : "user", parts });
+      if (role === "assistant") messages.push({ role: "assistant", parts });
+      else pushUser(messages, ...parts);
     }
   }
 
@@ -114,6 +116,12 @@ export function parseResponsesRequest(body: unknown): IrRequest {
     stream: b.stream === true,
     reasoningEffort: str(asObject(b.reasoning).effort),
   };
+}
+
+function pushUser(messages: IrMessage[], ...parts: IrPart[]): void {
+  const last = messages[messages.length - 1];
+  if (last && last.role === "user") last.parts.push(...parts);
+  else messages.push({ role: "user", parts });
 }
 
 export function buildResponsesRequest(ir: IrRequest, model: string): Json {
@@ -171,8 +179,7 @@ export function parseResponsesResponse(body: unknown): IrResponse {
   const toolCalls: IrToolCall[] = [];
   for (const raw of asArray(b.output)) {
     const item = asObject(raw);
-    const type = str(item.type);
-    if (type === "function_call") {
+    if (str(item.type) === "function_call") {
       toolCalls.push({
         type: "tool_call",
         id: str(item.call_id) ?? str(item.id) ?? "",
@@ -183,15 +190,14 @@ export function parseResponsesResponse(body: unknown): IrResponse {
     }
     for (const rawContent of asArray(item.content)) {
       const content = asObject(rawContent);
-      const body = str(content.text);
-      if (!body) continue;
-      if (str(content.type) === "reasoning_text" || str(item.type) === "reasoning") reasoning.push(body);
-      else text.push(body);
+      const words = str(content.text);
+      if (!words) continue;
+      if (str(content.type) === "reasoning_text" || str(item.type) === "reasoning") reasoning.push(words);
+      else text.push(words);
     }
-    const summary = asArray(item.summary);
-    for (const rawSummary of summary) {
-      const part = str(asObject(rawSummary).text);
-      if (part) reasoning.push(part);
+    for (const rawSummary of asArray(item.summary)) {
+      const words = str(asObject(rawSummary).text);
+      if (words) reasoning.push(words);
     }
   }
   const usage = asObject(b.usage);
@@ -216,16 +222,12 @@ export function parseResponsesResponse(body: unknown): IrResponse {
 export function buildResponsesResponse(ir: IrResponse, model: string): Json {
   const output: Json[] = [];
   if (ir.reasoning) {
-    output.push({
-      type: "reasoning",
-      id: `rs_${Math.random().toString(36).slice(2, 12)}`,
-      summary: [{ type: "summary_text", text: ir.reasoning }],
-    });
+    output.push({ type: "reasoning", id: `rs_${random()}`, summary: [{ type: "summary_text", text: ir.reasoning }] });
   }
   if (ir.text || ir.toolCalls.length === 0) {
     output.push({
       type: "message",
-      id: `msg_${Math.random().toString(36).slice(2, 12)}`,
+      id: `msg_${random()}`,
       role: "assistant",
       status: "completed",
       content: [{ type: "output_text", text: ir.text, annotations: [] }],
@@ -234,7 +236,7 @@ export function buildResponsesResponse(ir: IrResponse, model: string): Json {
   for (const call of ir.toolCalls) {
     output.push({
       type: "function_call",
-      id: `fc_${Math.random().toString(36).slice(2, 12)}`,
+      id: `fc_${random()}`,
       call_id: call.id,
       name: call.name,
       arguments: call.arguments,
@@ -242,7 +244,7 @@ export function buildResponsesResponse(ir: IrResponse, model: string): Json {
     });
   }
   return {
-    id: ir.id || `resp_${Math.random().toString(36).slice(2, 14)}`,
+    id: ir.id || `resp_${random()}`,
     object: "response",
     created_at: Math.floor(Date.now() / 1000),
     model,
@@ -260,8 +262,12 @@ export function buildResponsesResponse(ir: IrResponse, model: string): Json {
   };
 }
 
+function random(): string {
+  return Math.random().toString(36).slice(2, 12);
+}
+
 export async function* readResponsesStream(events: AsyncIterable<{ event?: string; data: string }>, model: string): AsyncGenerator<IrStreamEvent> {
-  const tools = new Map<number, { id: string; name: string }>();
+  const calls = new Map<number, { id: string; name: string }>();
   for await (const event of events) {
     if (!event.data || event.data === "[DONE]") continue;
     let payload: Json;
@@ -280,9 +286,10 @@ export async function* readResponsesStream(events: AsyncIterable<{ event?: strin
       case "response.output_item.added": {
         const item = asObject(payload.item);
         if (str(item.type) === "function_call") {
-          const index = num(payload.output_index) ?? tools.size;
-          tools.set(index, { id: str(item.call_id) ?? str(item.id) ?? `call_${index}`, name: str(item.name) ?? "" });
-          yield { type: "tool_start", index, id: str(item.call_id) ?? `call_${index}`, name: str(item.name) ?? "" };
+          const index = num(payload.output_index) ?? calls.size;
+          const id = str(item.call_id) ?? str(item.id) ?? `call_${index}`;
+          calls.set(index, { id, name: str(item.name) ?? "" });
+          yield { type: "tool_start", index, id, name: str(item.name) ?? "" };
         }
         break;
       }
@@ -316,7 +323,10 @@ export async function* readResponsesStream(events: AsyncIterable<{ event?: strin
             reasoning: num(asObject(usage.output_tokens_details).reasoning_tokens),
           },
         };
-        yield { type: "finish", finish: type === "response.incomplete" ? "length" : "stop", raw: str(response.status) };
+        // A response that carried function calls is a tool turn whatever the
+        // status says: a client dispatches on this, not on `completed`.
+        const finish = type === "response.incomplete" ? "length" : calls.size > 0 ? "tool_calls" : "stop";
+        yield { type: "finish", finish, raw: str(response.status) };
         break;
       }
       case "response.failed": {
@@ -329,76 +339,110 @@ export async function* readResponsesStream(events: AsyncIterable<{ event?: strin
   }
 }
 
+interface StreamItem {
+  id: string;
+  kind: "message" | "reasoning" | "function_call";
+  outputIndex: number;
+  text: string;
+  callId?: string;
+  name?: string;
+}
+
 export async function* writeResponsesStream(events: AsyncIterable<IrStreamEvent>, model: string, id: string): AsyncGenerator<Uint8Array> {
   const encoder = new TextEncoder();
-  const responseId = id || `resp_${Math.random().toString(36).slice(2, 14)}`;
+  const responseId = id || `resp_${random()}`;
   const send = (type: string, payload: Json): Uint8Array =>
     encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`);
-
-  const shell = (status: string): Json => ({
+  const shell = (status: string, output: Json[] = []): Json => ({
     id: responseId,
     object: "response",
     created_at: Math.floor(Date.now() / 1000),
     model,
     status,
-    output: [],
+    output,
   });
 
   yield send("response.created", { response: shell("in_progress") });
 
-  let messageIndex = 0;
-  let textOpen = false;
-  let reasoningOpen = false;
-  let toolIndex: number | undefined;
-  let outputIndex = 0;
-  const completed: Json[] = [];
+  const items: StreamItem[] = [];
+  const byTool = new Map<number, StreamItem>();
+  let message: StreamItem | undefined;
+  let reasoning: StreamItem | undefined;
   let usage: IrUsage = {};
   let finish: IrStreamEvent = { type: "finish", finish: "stop" };
 
-  const openMessage = (): Uint8Array =>
-    send("response.output_item.added", {
-      output_index: messageIndex,
-      item: { id: `msg_${Math.random().toString(36).slice(2, 12)}`, type: "message", role: "assistant", status: "in_progress", content: [] },
-    });
-
   for await (const event of events) {
     switch (event.type) {
-      case "text":
-        if (!textOpen) {
-          yield openMessage();
+      case "text": {
+        if (!message) {
+          message = { id: `msg_${random()}`, kind: "message", outputIndex: items.length, text: "" };
+          items.push(message);
+          yield send("response.output_item.added", {
+            output_index: message.outputIndex,
+            item: { id: message.id, type: "message", role: "assistant", status: "in_progress", content: [] },
+          });
           yield send("response.content_part.added", {
-            item_id: `msg_${messageIndex}`,
-            output_index: messageIndex,
+            item_id: message.id,
+            output_index: message.outputIndex,
             content_index: 0,
             part: { type: "output_text", text: "", annotations: [] },
           });
-          textOpen = true;
         }
-        yield send("response.output_text.delta", { item_id: `msg_${messageIndex}`, output_index: messageIndex, content_index: 0, delta: event.text });
-        break;
-      case "reasoning":
-        if (!reasoningOpen) {
-          reasoningOpen = true;
-          yield send("response.output_item.added", {
-            output_index: outputIndex++,
-            item: { id: `rs_${Math.random().toString(36).slice(2, 12)}`, type: "reasoning", summary: [] },
-          });
-        }
-        yield send("response.reasoning_summary_text.delta", { output_index: outputIndex - 1, delta: event.text });
-        break;
-      case "tool_start":
-        toolIndex = outputIndex++;
-        yield send("response.output_item.added", {
-          output_index: toolIndex,
-          item: { id: `fc_${event.index}`, type: "function_call", call_id: event.id, name: event.name, arguments: "", status: "in_progress" },
+        message.text += event.text;
+        yield send("response.output_text.delta", {
+          item_id: message.id,
+          output_index: message.outputIndex,
+          content_index: 0,
+          delta: event.text,
         });
         break;
-      case "tool_args":
-        yield send("response.function_call_arguments.delta", { output_index: toolIndex ?? 0, delta: event.delta });
+      }
+      case "reasoning": {
+        if (!reasoning) {
+          reasoning = { id: `rs_${random()}`, kind: "reasoning", outputIndex: items.length, text: "" };
+          items.push(reasoning);
+          yield send("response.output_item.added", {
+            output_index: reasoning.outputIndex,
+            item: { id: reasoning.id, type: "reasoning", summary: [] },
+          });
+        }
+        reasoning.text += event.text;
+        yield send("response.reasoning_summary_text.delta", {
+          item_id: reasoning.id,
+          output_index: reasoning.outputIndex,
+          summary_index: 0,
+          delta: event.text,
+        });
         break;
-      case "tool_end":
-        yield send("response.function_call_arguments.done", { output_index: toolIndex ?? 0 });
+      }
+      case "tool_start": {
+        const item: StreamItem = {
+          id: `fc_${random()}`,
+          kind: "function_call",
+          outputIndex: items.length,
+          text: "",
+          callId: event.id,
+          name: event.name,
+        };
+        items.push(item);
+        byTool.set(event.index, item);
+        yield send("response.output_item.added", {
+          output_index: item.outputIndex,
+          item: { id: item.id, type: "function_call", call_id: event.id, name: event.name, arguments: "", status: "in_progress" },
+        });
         break;
+      }
+      case "tool_args": {
+        const item = byTool.get(event.index);
+        if (!item) break;
+        item.text += event.delta;
+        yield send("response.function_call_arguments.delta", {
+          item_id: item.id,
+          output_index: item.outputIndex,
+          delta: event.delta,
+        });
+        break;
+      }
       case "usage":
         usage = { ...usage, ...event.usage };
         break;
@@ -413,22 +457,19 @@ export async function* writeResponsesStream(events: AsyncIterable<IrStreamEvent>
     }
   }
 
-  if (textOpen) {
-    completed.push({
-      id: `msg_${messageIndex}`,
-      type: "message",
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text: "", annotations: [] }],
-    });
+  // Every item is closed as it stands, and the terminal response carries the
+  // same items: a client that reads only that event still has the answer.
+  const output: Json[] = [];
+  for (const item of items) {
+    const done = itemJson(item);
+    output.push(done);
+    yield send("response.output_item.done", { output_index: item.outputIndex, item: done });
   }
-  if (finish.type === "finish" && finish.finish === "tool_calls") {
-    completed.push({ id: "fc_0", type: "function_call", status: "completed" });
-  }
+
+  const status = finish.type === "finish" && finish.finish === "length" ? "incomplete" : "completed";
   yield send("response.completed", {
     response: {
-      ...shell(finish.type === "finish" && finish.finish === "length" ? "incomplete" : "completed"),
-      output: completed,
+      ...shell(status, output),
       usage: {
         input_tokens: usage.input ?? 0,
         output_tokens: usage.output ?? 0,
@@ -438,4 +479,21 @@ export async function* writeResponsesStream(events: AsyncIterable<IrStreamEvent>
       },
     },
   });
+}
+
+function itemJson(item: StreamItem): Json {
+  if (item.kind === "message") {
+    return { id: item.id, type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: item.text, annotations: [] }] };
+  }
+  if (item.kind === "reasoning") {
+    return { id: item.id, type: "reasoning", summary: [{ type: "summary_text", text: item.text }] };
+  }
+  return {
+    id: item.id,
+    type: "function_call",
+    call_id: item.callId ?? item.id,
+    name: item.name ?? "",
+    arguments: item.text,
+    status: "completed",
+  };
 }

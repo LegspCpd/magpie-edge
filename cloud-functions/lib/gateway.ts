@@ -16,13 +16,13 @@ import { parseResponsesRequest, buildResponsesRequest, parseResponsesResponse, b
 import { readJson, sseEvents, SSE_HEADERS, errorResponse, readableFrom } from "./http.js";
 import type { IrRequest, IrResponse, IrStreamEvent, IrUsage } from "./ir.js";
 import { addUsage } from "./ir.js";
-import { protocolFor, resolveModel, targetRef, type ResolvedModel, type Target } from "./model.js";
+import { protocolFor, resolveModel, targetRef, type Target } from "./model.js";
 import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
 import { newRecordId, recordUsage } from "./usage.js";
+import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, Protocol } from "./types.js";
 import { keyAllows } from "./keys.js";
 import { loadSettings } from "./ui.js";
 import { BUILTINS, activeHooks, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
-import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, Protocol } from "./types.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
 export interface Catalog {
@@ -95,29 +95,28 @@ export async function handleCompletion(
     attemptNo += 1;
     const attemptStart = env.now();
     const upstreamProtocol = protocolFor(target);
-    const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, body.bytes, target, Boolean(resolved.group), caller, replyHooks, pluginContext);
+    const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started);
 
     if (outcome.ok) {
       attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, millis: env.now() - attemptStart, keyId: target.provider.id });
-      if (outcome.status >= 400) {
-        lastFailure = { status: outcome.status, message: outcome.errorMessage ?? "", kind: "bad_request" };
-        // A 4xx that the vendor blamed on the model rather than on the
-        // request lets a group go on; a malformed request does not.
-        if (outcome.errorMessage && canFailOver(classify(outcome.status, outcome.errorMessage))) {
-          const kind = classify(outcome.status, outcome.errorMessage);
-          const rest = restUntil(kind, { now: env.now(), attempt: attemptNo });
-          if (rest.until > env.now()) await markRest(env.store, target, kind, rest.why, rest.until, env.now());
-          continue;
-        }
-        await record(env, caller, target, outcome.status, started, attempts);
-        return outcome.response;
+      // A stream writes its own row when it ends, with the usage the vendor
+      // reported; a whole reply has its usage already.
+      if (outcome.usageKnown) {
+        await record(env, caller, target, outcome.status, started, attempts, outcome.usage);
       }
-      await record(env, caller, target, outcome.status, started, attempts, outcome.usage);
       return outcome.response;
     }
 
     attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, error: outcome.message, millis: env.now() - attemptStart, keyId: target.provider.id });
     lastFailure = { status: outcome.status, message: outcome.message, kind: outcome.kind };
+
+    if (outcome.clientFault) {
+      // A 4xx the vendor blamed on the request itself: no other candidate
+      // would take it either, and resting the provider would be a lie.
+      await record(env, caller, undefined, outcome.status, started, attempts);
+      return errorResponse(from, outcome.status, outcome.message, "invalid_request_error");
+    }
+
     const rest = restUntil(outcome.kind, { retryAfterHeader: outcome.retryAfter, now: env.now(), attempt: attemptNo });
     if (rest.until > env.now()) await markRest(env.store, target, outcome.kind, rest.why, rest.until, env.now());
     if (!canFailOver(outcome.kind)) break;
@@ -128,8 +127,8 @@ export async function handleCompletion(
 }
 
 type Outcome =
-  | { ok: true; response: Response; status: number; errorMessage?: string; usage?: IrUsage }
-  | { ok: false; status: number; message: string; kind: FailureKind; retryAfter?: string | null };
+  | { ok: true; response: Response; status: number; usageKnown: boolean; usage?: IrUsage }
+  | { ok: false; status: number; message: string; kind: FailureKind; retryAfter?: string | null; clientFault?: boolean };
 
 async function attemptOnce(
   clientReq: Request,
@@ -137,20 +136,26 @@ async function attemptOnce(
   from: Protocol,
   to: Protocol,
   ir: IrRequest,
+  asked: string,
   rawBody: Uint8Array,
   target: Target,
-  inGroup: boolean,
   caller: Caller,
-  replyHooks: PluginHooks[] = [],
-  pluginContext: PluginContext = { masks: new Map() },
+  attempts: Attempt[],
+  replyHooks: PluginHooks[],
+  pluginContext: PluginContext,
+  started: number,
 ): Promise<Outcome> {
-  void caller;
   const base = upstreamURL(target, to);
   if (!base) return { ok: false, status: 502, message: `provider ${target.provider.id} has no base URL for ${to}`, kind: "bad_request" };
   const url = ir.stream ? streamingURL(base, to) : base;
 
-  const direct = from === to;
-  const payload = direct ? rawBody : new TextEncoder().encode(JSON.stringify(build(from, to, ir, target.model)));
+  // A rewritten body goes through the representation. Two things force that:
+  // the client's protocol differs from the vendor's, or a plugin (masking,
+  // say) changed the request — sending the client's own bytes would undo it.
+  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0;
+  const payload = mustTranslate
+    ? new TextEncoder().encode(JSON.stringify(build(from, to, ir, target.model)))
+    : renameModel(rawBody, asked, target.model);
   const headers = upstreamHeaders(clientReq, target, to, ir.stream);
 
   const timeout = AbortSignal.timeout(ir.stream ? STREAM_TIMEOUT_MS : WHOLE_TIMEOUT_MS);
@@ -167,136 +172,198 @@ async function attemptOnce(
     const text = await res.text().catch(() => "");
     const kind = classify(res.status, text);
     const message = upstreamMessage(text) || `${target.provider.id} answered ${res.status}`;
-    return { ok: false, status: res.status, message, kind, retryAfter: res.headers.get("retry-after") };
+    return {
+      ok: false,
+      status: res.status,
+      message,
+      kind,
+      retryAfter: res.headers.get("retry-after"),
+      clientFault: kind === "bad_request",
+    };
   }
+
+  const headersOut = {
+    "x-magpie-provider": target.provider.id,
+    "x-magpie-model": target.model,
+  };
 
   if (!ir.stream) {
     const json = (await res.json().catch(() => undefined)) as unknown;
     if (json === undefined) return { ok: false, status: 502, message: `${target.provider.id} answered no JSON`, kind: "server_error" };
-    if (direct) {
-      const parsed = parseResponse(from, json);
+    const parsed = parseResponse(mustTranslate ? to : from, json);
+    const usage = parsed.usage;
+    if (!mustTranslate) {
       return {
         ok: true,
         status: 200,
-        usage: parsed.usage,
+        usageKnown: true,
+        usage,
         response: new Response(JSON.stringify(json), {
           status: 200,
-          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-magpie-provider": target.provider.id, "x-magpie-model": target.model },
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headersOut },
         }),
       };
     }
-    const parsed = parseResponse(to, json);
-    if (replyHooks.length > 0) {
-      parsed.text = runAfterReply(replyHooks, parsed.text, pluginContext);
-      parsed.reasoning = runAfterReply(replyHooks, parsed.reasoning, pluginContext);
-    }
-    const clientBody = responseFor(from, parsed, ir.model);
+    const clientBody = responseFor(from, restore(parsed, replyHooks, pluginContext), ir.model);
     return {
       ok: true,
       status: 200,
-      usage: parsed.usage,
+      usageKnown: true,
+      usage,
       response: new Response(JSON.stringify(clientBody), {
         status: 200,
-        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-magpie-provider": target.provider.id, "x-magpie-model": target.model },
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headersOut },
       }),
     };
   }
 
   if (!res.body) return { ok: false, status: 502, message: `${target.provider.id} answered no stream`, kind: "server_error" };
 
-  if (direct) {
-    // The vendor's own bytes, as the Go gateway relays them: no translation
-    // can lose a field it did not know about.
+  if (!mustTranslate) {
+    // The vendor's own bytes, as the Go gateway relays them: nothing a
+    // translation could lose. One row is written when the stream ends.
     const [toClient, toLedger] = res.body.tee();
-    observe(env, from, toLedger, target, clientReq, ir, inGroup);
+    const recordStream = (async () => {
+      let usage: IrUsage = {};
+      try {
+        for await (const event of readStream(to, sseEvents(toLedger), target.model)) {
+          if (event.type === "usage") usage = addUsage(usage, event.usage);
+        }
+      } catch {
+        // A stream cut short keeps what it counted.
+      }
+      await record(env, caller, target, 200, started, attempts, usage);
+    })();
+    void recordStream;
     return {
       ok: true,
       status: 200,
-      response: new Response(toClient, {
-        status: 200,
-        headers: {
-          ...SSE_HEADERS,
-          "x-magpie-provider": target.provider.id,
-          "x-magpie-model": target.model,
-        },
-      }),
+      usageKnown: false,
+      response: new Response(toClient, { status: 200, headers: { ...SSE_HEADERS, ...headersOut } }),
     };
   }
 
-  const restored = restoreEvents(readStream(to, sseEvents(res.body), target.model), replyHooks, pluginContext);
-  const events = restored;
-  const out = writeStream(from, events, ir.model, `${target.provider.id}-${Date.now().toString(36)}`);
   let usage: IrUsage = {};
+  const translated = restoreEvents(readStream(to, sseEvents(res.body), target.model), replyHooks, pluginContext, (event) => {
+    if (event.type === "usage") usage = addUsage(usage, event.usage);
+  });
+  const out = writeStream(from, translated, ir.model, `${target.provider.id}-${Date.now().toString(36)}`);
   const bodyStream = readableFrom(async (controller) => {
     try {
       for await (const chunk of out) controller.enqueue(chunk);
     } finally {
       controller.close();
+      await record(env, caller, target, 200, started, attempts, usage);
     }
   });
-  void usage;
   return {
     ok: true,
     status: 200,
-    response: new Response(bodyStream, {
-      status: 200,
-      headers: { ...SSE_HEADERS, "x-magpie-provider": target.provider.id, "x-magpie-model": target.model },
-    }),
+    usageKnown: false,
+    response: new Response(bodyStream, { status: 200, headers: { ...SSE_HEADERS, ...headersOut } }),
   };
 }
 
-/** Puts back what a plugin masked, as the reply streams. */
-async function* restoreEvents(
-  events: AsyncGenerator<IrStreamEvent>,
-  hooks: PluginHooks[],
-  ctx: PluginContext,
-): AsyncGenerator<IrStreamEvent> {
-  if (hooks.length === 0 || ctx.masks.size === 0) {
-    yield* events;
-    return;
+/**
+ * The asked model replaced by the one the provider serves, in the client's own
+ * bytes: every other field stays exactly as the agent sent it. A Chat request
+ * for `deepseek/deepseek-v4-pro` reaches DeepSeek naming `deepseek-v4-pro`.
+ */
+export function renameModel(raw: Uint8Array, asked: string, native: string): Uint8Array {
+  if (asked === native) return raw;
+  let text: string;
+  try {
+    text = new TextDecoder().decode(raw);
+  } catch {
+    return raw;
   }
-  for await (const event of events) {
-    if (event.type === "text") yield { ...event, text: runAfterReply(hooks, event.text, ctx) };
-    else if (event.type === "reasoning") yield { ...event, text: runAfterReply(hooks, event.text, ctx) };
-    else yield event;
+  const escaped = JSON.stringify(asked).slice(1, -1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (escaped.length === 0) return raw;
+  const pattern = new RegExp(`("model"\\s*:\\s*")${escaped}(")`);
+  if (!pattern.test(text)) {
+    // Not a flat "model" field: fall back to the parsed document, which still
+    // keeps every field even if it reorders them.
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (typeof parsed.model === "string") {
+        parsed.model = native;
+        return new TextEncoder().encode(JSON.stringify(parsed));
+      }
+    } catch {
+      return raw;
+    }
+    return raw;
   }
+  return new TextEncoder().encode(text.replace(pattern, `$1${native}$2`));
+}
+
+/** A whole reply with a plugin's placeholders put back. */
+function restore(parsed: IrResponse, hooks: PluginHooks[], ctx: PluginContext): IrResponse {
+  if (hooks.length === 0 || ctx.masks.size === 0) return parsed;
+  return {
+    ...parsed,
+    text: runAfterReply(hooks, parsed.text, ctx),
+    reasoning: runAfterReply(hooks, parsed.reasoning, ctx),
+    toolCalls: parsed.toolCalls.map((call) => ({ ...call, arguments: runAfterReply(hooks, call.arguments, ctx) })),
+  };
 }
 
 /**
- * Reads a streamed reply that the client already got, to keep its usage.
- * Best effort: a frozen instance loses the row, never the reply.
+ * Puts back what a plugin masked, as the reply streams.
+ *
+ * A placeholder can be split across two deltas (`«magpie:` then `1»`), so a
+ * tail that could still become one is held back and written with the text
+ * that completes it, and whatever is left is flushed at the end.
  */
-function observe(env: Env, protocol: Protocol, body: ReadableStream<Uint8Array>, target: Target, req: Request, ir: IrRequest, inGroup: boolean): void {
-  void inGroup;
-  void req;
-  void ir;
-  const work = (async () => {
-    let usage: IrUsage = {};
-    try {
-      for await (const event of readStream(protocol, sseEvents(body), target.model)) {
-        if (event.type === "usage") usage = addUsage(usage, event.usage);
-      }
-    } catch {
-      return;
+export async function* restoreEvents(
+  events: AsyncIterable<IrStreamEvent>,
+  hooks: PluginHooks[],
+  ctx: PluginContext,
+  observe: (event: IrStreamEvent) => void = () => {},
+): AsyncGenerator<IrStreamEvent> {
+  if (hooks.length === 0 || ctx.masks.size === 0) {
+    for await (const event of events) {
+      observe(event);
+      yield event;
     }
-    await recordUsage(env, {
-      id: newRecordId(env.now()),
-      at: env.now(),
-      agent: "",
-      provider: target.provider.id,
-      model: target.model,
-      status: 200,
-      millis: 0,
-      inTokens: usage.input ?? 0,
-      outTokens: usage.output ?? 0,
-      cacheReadTokens: usage.cacheRead ?? 0,
-      cacheWriteTokens: usage.cacheWrite ?? 0,
-      reasoningTokens: usage.reasoning ?? 0,
-      keyId: target.provider.id,
-      attempts: [],
-    });
-  })();
-  void work;
+    return;
+  }
+  const longest = Math.max(...[...ctx.masks.keys()].map((placeholder) => placeholder.length), 0);
+  for (const field of ["text", "reasoning"] as const) {
+    // Each field is buffered on its own: a placeholder's halves can arrive as
+    // two deltas of the same field, never across two different ones.
+    let held = "";
+    for await (const event of events) {
+      observe(event);
+      if (event.type === "tool_args") {
+        yield { ...event, delta: runAfterReply(hooks, event.delta, ctx) };
+        continue;
+      }
+      if (event.type !== field) {
+        if (held) yield { type: field, text: runAfterReply(hooks, held, ctx) } as IrStreamEvent;
+        held = "";
+        yield event;
+        continue;
+      }
+      held += event.text;
+      const cut = safeCut(held, longest);
+      if (cut > 0) {
+        const ready = held.slice(0, cut);
+        held = held.slice(cut);
+        yield { type: field, text: runAfterReply(hooks, ready, ctx) } as IrStreamEvent;
+      }
+    }
+    if (held) yield { type: field, text: runAfterReply(hooks, held, ctx) } as IrStreamEvent;
+  }
+}
+
+/** How much of `text` is safe to write now: everything but a possible placeholder prefix. */
+function safeCut(text: string, longest: number): number {
+  const open = text.lastIndexOf("«");
+  if (open < 0) return text.length;
+  const tail = text.slice(open);
+  if (tail.length <= longest) return open;
+  return text.length;
 }
 
 async function record(
@@ -476,4 +543,3 @@ function upstreamMessage(text: string): string | undefined {
 }
 
 export { targetRef, resolveModel };
-export type { ResolvedModel };

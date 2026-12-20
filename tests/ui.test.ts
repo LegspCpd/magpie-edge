@@ -54,8 +54,8 @@ describe("providers", () => {
     const card = body.providers[0];
     expect(card.id).toBe("deepseek");
     expect(card.chat).toBe("https://api.deepseek.com/v1");
-    expect(card.hasKey).toBe(true);
-    expect(card.key).not.toContain("secret");
+    expect(card.key.set).toBe(true);
+    expect(card.key.masked).not.toContain("secret");
     expect(body.presets.some((preset: { id: string }) => preset.id === "openai")).toBe(true);
   });
 
@@ -84,12 +84,22 @@ describe("providers", () => {
     const res = await post("/api/providers", { id: "x" }, { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: "other" });
     expect(res.status).toBe(403);
   });
+
+  it("takes the admin token as a key of its own", async () => {
+    const res = await handle({
+      request: new Request("https://gw.example/api/providers", { headers: { authorization: "Bearer admin-token" } }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: "admin-token" },
+      store: new MemoryStore(),
+    });
+    // Not 401: the operator's token authenticates without being listed.
+    expect(res.status).toBe(200);
+  });
 });
 
 describe("settings", () => {
   it("round-trips a field the page switches", async () => {
     const store = new MemoryStore();
-    const wrote = await post("/api/settings", { theme: "dark", maskSecrets: true }, { MAGPIE_KEYS: KEY }, store);
+    const wrote = await post("/api/settings", { theme: "dark", maskSecrets: true }, { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY }, store);
     expect(wrote.status).toBe(200);
 
     const read = await handle({
@@ -98,10 +108,11 @@ describe("settings", () => {
       store,
     });
     const body = (await read.json()) as Record<string, any>;
-    expect(body.settings.theme).toBe("dark");
-    expect(body.settings.maskSecrets).toBe(true);
+    // Flat, as the page's loadSettings() assigns the whole answer.
+    expect(body.theme).toBe("dark");
+    expect(body.maskSecrets).toBe(true);
     // A field this port does not use yet is kept, not dropped.
-    expect(body.settings.currency).toBe("usd");
+    expect(body.currency).toBe("usd");
   });
 });
 

@@ -21,6 +21,9 @@ import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
 
 const VERSION = "0.1.0-edge";
 
+/** Paths that write the deployment's documents: they need a store that keeps them. */
+const WRITE_PATHS = ["/api/provider", "/api/providers", "/api/groups", "/api/keys", "/api/settings"];
+
 export interface AppContext {
   request: Request;
   env?: Record<string, string | undefined>;
@@ -65,8 +68,27 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return json({ ok: true, name: "magpie", version: VERSION });
   }
 
+  if (req.method === "GET" && path === "/boot.js") {
+    // The served page loads this before it paints; the Go app generates it
+    // too (internal/gui/api.go's /boot.js). Without it the page has no
+    // `web: true` and runs the desktop paths.
+    return bootstrap(req);
+  }
+
   const catalog = await loadCatalog(env);
-  const auth = checkKey(req, catalog.keys, { allowAnonymous: env.vars["MAGPIE_ALLOW_ANONYMOUS"] === "1" });
+  if (env.store.persistent === false && WRITE_PATHS.some((prefix) => path.startsWith(prefix))) {
+    return json(
+      {
+        error: "this deployment has no persistent store bound: set the Blob binding (edge/README.md) before changing providers, groups, keys or settings",
+        code: "no_store",
+      },
+      503,
+    );
+  }
+  const auth = checkKey(req, catalog.keys, {
+    allowAnonymous: env.vars["MAGPIE_ALLOW_ANONYMOUS"] === "1",
+    adminToken: env.vars["MAGPIE_ADMIN_TOKEN"],
+  });
 
   if (path === "/v1/models" || path === "/models") {
     // The list is readable without a key: an agent asks for it before its
@@ -119,6 +141,8 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return settingsRoute(env);
   }
   if (req.method === "POST" && path === "/api/settings") {
+    // Settings are global: masking, sharing and the rest are every caller's.
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change settings" }, 403);
     return settingsWrite(req, env);
   }
   if (req.method === "GET" && path === "/api/providers") {
@@ -162,9 +186,17 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return json({ summary: summarise(rows), requests: rows.slice(-100).reverse() });
   }
 
-  // The Providers page's write side, one action per call (`internal/gui/providers.go`).
-  if (req.method === "POST" && path === "/api/provider") {
-    return providerAction(req, env, caller, catalog, isAdmin(env, caller));
+  // The Providers page's write side. The page calls one path per action
+  // (`provider/save`, `provider/delete`, `provider/test`, in app.js), and the
+  // Go app serves them through one dispatch; both spellings land here.
+  const providerActionPath = /^\/api\/provider(?:\/(save|delete|test))?$/.exec(path);
+  if (req.method === "POST" && providerActionPath) {
+    const action = providerActionPath[1];
+    if (!action) return providerAction(req, env, caller, catalog, isAdmin(env, caller));
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: { message: body.message } }, body.status);
+    const withAction = { ...(body.value as Record<string, unknown>), action };
+    return providerAction(jsonRequest(req, withAction), env, caller, catalog, isAdmin(env, caller));
   }
   if (req.method === "POST" && path === "/api/provider/models") {
     return listModels(req, env, catalog);
@@ -178,7 +210,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
 
   // Writes: a provider, a group or a key, kept in the store the gateway reads.
   if (req.method === "POST" && path === "/api/providers") return writeProvider(req, env, catalog, caller);
-  if (req.method === "POST" && path === "/api/groups") return writeGroup(req, env, catalog, caller);
+  if (req.method === "POST" && (path === "/api/groups" || path === "/api/groups/save")) {
+    if (catalog.unknown) return storeUnknown();
+    return writeGroup(req, env, catalog, caller);
+  }
   if (req.method === "POST" && path === "/api/keys") return writeKey(req, env, catalog, caller);
   const deleteProvider = /^\/api\/providers\/([^/]+)$/.exec(path);
   if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]));
@@ -341,8 +376,54 @@ async function writeKey(req: Request, env: Env, catalog: { keys: GatewayKey[] },
 
 function isAdmin(env: Env, caller: Caller): boolean {
   const admin = env.vars["MAGPIE_ADMIN_TOKEN"];
+  if (caller.admin) return true;
   if (admin) return caller.token === admin;
   return !caller.anonymous;
+}
+
+/**
+ * `GET /boot.js` — what the page reads before it paints (`window.bootPrefs`),
+ * and the exchange that lets a browser's page speak for a key: with
+ * `?key=<token>` the answer sets the `magpie_key` cookie the API reads.
+ */
+function bootstrap(req: Request): Response {
+  const key = new URL(req.url).searchParams.get("key") ?? "";
+  const prefs = {
+    web: true,
+    gateway: true,
+    gatewayWhy: "this deployment serves a gateway only: there is no local machine for agents, sessions or the library",
+    version: VERSION,
+    theme: "system",
+    lang: "",
+  };
+  const script = `window.bootPrefs = ${JSON.stringify(prefs)};`;
+  const headers: Record<string, string> = {
+    "content-type": "application/javascript; charset=utf-8",
+    "cache-control": "no-store",
+  };
+  if (key) {
+    headers["set-cookie"] = `magpie_key=${encodeURIComponent(key)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
+  }
+  return new Response(script, { status: 200, headers });
+}
+
+function storeUnknown(): Response {
+  return json(
+    {
+      error: "the stored configuration could not be read, so nothing was written: writing now would drop what it holds",
+      code: "store_unknown",
+    },
+    503,
+  );
+}
+
+/** The same request with its body replaced: the page's action paths carry it in the body. */
+function jsonRequest(req: Request, body: Record<string, unknown>): Request {
+  return new Request(req.url, {
+    method: "POST",
+    headers: req.headers,
+    body: JSON.stringify(body),
+  });
 }
 
 async function countTokens(req: Request): Promise<Response> {

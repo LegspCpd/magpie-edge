@@ -367,14 +367,38 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
   const encoder = new TextEncoder();
   const send = (event: string, data: Json): Uint8Array => encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
-  yield send("message_start", {
-    type: "message_start",
-    message: { id: id || `msg_${Math.random().toString(36).slice(2, 12)}`, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } },
+  const messageId = id || `msg_${Math.random().toString(36).slice(2, 12)}`;
+  const startMessage = (usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }): Uint8Array =>
+    send("message_start", {
+      type: "message_start",
+      message: {
+        id: messageId,
+        type: "message",
+        role: "assistant",
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage,
+      },
+    });
+  // The vendor's counts arrive before the first block on some streams and at
+  // the end on others: message_start is written at the first block, not now.
+  let sentStart = false;
+  const usageNow = () => ({
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheWrite,
   });
 
   let index = 0;
   let open: "text" | "reasoning" | "tool" | undefined;
   let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let sawTool = false;
 
   const openBlock = (kind: "text" | "reasoning" | "tool", tool?: { id: string; name: string }): Uint8Array => {
     const block =
@@ -388,6 +412,10 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
   const closeBlock = (): Uint8Array => send("content_block_stop", { type: "content_block_stop", index });
 
   for await (const event of events) {
+    if (!sentStart && event.type !== "usage" && event.type !== "start") {
+      sentStart = true;
+      yield startMessage(usageNow());
+    }
     switch (event.type) {
       case "text":
         if (open !== "text") {
@@ -417,6 +445,7 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
           index += 1;
         }
         open = "tool";
+        sawTool = true;
         yield openBlock("tool", { id: event.id, name: event.name });
         break;
       case "tool_args":
@@ -431,6 +460,11 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
         break;
       case "usage":
         inputTokens = event.usage.input ?? inputTokens;
+        outputTokens = event.usage.output ?? outputTokens;
+        cacheRead = event.usage.cacheRead ?? cacheRead;
+        cacheWrite = event.usage.cacheWrite ?? cacheWrite;
+        break;
+      case "start":
         break;
       case "finish": {
         if (open) {
@@ -439,8 +473,8 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
         }
         yield send("message_delta", {
           type: "message_delta",
-          delta: { stop_reason: anthropicStop({ finish: event.finish, toolCalls: [{ type: "tool_call", id: "", name: "", arguments: "" }] } as unknown as IrResponse) },
-          usage: { output_tokens: 0 },
+          delta: { stop_reason: anthropicStopOf(event.finish, open === "tool" || sawTool) },
+          usage: { output_tokens: outputTokens },
         });
         yield send("message_stop", { type: "message_stop" });
         break;
@@ -455,7 +489,15 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
         break;
     }
   }
-  void inputTokens;
+  if (!sentStart) yield startMessage(usageNow());
+}
+
+/** The stop reason a finished stream reports, from its normalized finish. */
+function anthropicStopOf(finish: IrResponse["finish"], hadTools: boolean): string {
+  if (finish === "tool_calls" || (finish === "stop" && hadTools)) return "tool_use";
+  if (finish === "length") return "max_tokens";
+  if (finish === "content_filter") return "refusal";
+  return "end_turn";
 }
 
 function anthropicStop(ir: IrResponse): string {

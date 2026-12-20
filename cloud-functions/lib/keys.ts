@@ -16,6 +16,8 @@ export interface Caller {
   key?: GatewayKey;
   /** True when no key list is configured and the deployment allows anonymous calls. */
   anonymous: boolean;
+  /** True when the caller presented `MAGPIE_ADMIN_TOKEN`. */
+  admin?: boolean;
 }
 
 export interface KeyCheck {
@@ -38,6 +40,10 @@ export function tokenOf(req: Request): string {
   const url = new URL(req.url);
   const query = url.searchParams.get("key");
   if (query) return query.trim();
+  // The served UI cannot send a header (its `api()` sets only Content-Type),
+  // so /boot.js?key=… exchanges a key for this cookie.
+  const cookie = /(?:^|;\s*)magpie_key=([^;]+)/.exec(req.headers.get("cookie") ?? "");
+  if (cookie) return decodeURIComponent(cookie[1]);
   return "";
 }
 
@@ -97,9 +103,18 @@ export function storedKeys(value: unknown): GatewayKey[] {
   return keys;
 }
 
-export function checkKey(req: Request, keys: GatewayKey[], options: { allowAnonymous: boolean }): KeyCheck {
+export function checkKey(
+  req: Request,
+  keys: GatewayKey[],
+  options: { allowAnonymous: boolean; adminToken?: string },
+): KeyCheck {
   const token = tokenOf(req);
   const agent = agentOf(token, req);
+
+  // The operator's own token is a key, whether or not it is in MAGPIE_KEYS.
+  if (options.adminToken && token === options.adminToken) {
+    return { ok: true, caller: { token, agent: agent || "admin", anonymous: false, admin: true } };
+  }
 
   if (keys.length === 0) {
     if (!options.allowAnonymous) {

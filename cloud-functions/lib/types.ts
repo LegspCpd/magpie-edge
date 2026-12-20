@@ -161,6 +161,8 @@ export interface Env {
 
 /** JSON-document storage: providers.json, groups.json, keys.json and the ledger. */
 export interface Store {
+  /** False for a fallback that lives only in this instance: its writes are refused. */
+  readonly persistent?: boolean;
   get(name: string): Promise<unknown | undefined>;
   put(name: string, value: unknown): Promise<void>;
   /** Append-only rows, newest last. */

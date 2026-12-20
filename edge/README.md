@@ -61,9 +61,11 @@ Two consequences worth stating plainly:
 | `POST /v1/messages` | Anthropic Messages (what Claude Code speaks) |
 | `POST /v1/messages/count_tokens` | A character-based estimate |
 | `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent` | Gemini (what Gemini CLI speaks) |
-| `GET /api/providers`, `POST /api/providers`, `DELETE /api/providers/{id}` | The pool (keys masked on read) |
+| `GET /api/providers`, `POST /api/providers`, `DELETE /api/providers/{id}` | The pool: each card says `key: { set, masked }`, and a credential header is never listed by value |
 | `GET /api/groups`, `POST /api/groups` | Routing groups |
 | `GET /api/keys`, `POST /api/keys` | Gateway keys (`magpie`, `magpie-<agent>`) |
+| `GET /boot.js` | `window.bootPrefs` (`web`, `gateway`, `gatewayWhy`), and `?key=` sets the `magpie_key` cookie the API reads — the served page cannot send a header |
+| `GET /api/settings`, `POST /api/settings` | The settings document, flat as the page assigns it; writes need the admin token |
 | `GET /v1/magpie/usage`, `GET /api/usage` | The ledger's summary and last 100 rows |
 | `GET /api/status` | Counts, for a health check |
 
@@ -82,6 +84,7 @@ Environment variables (EdgeOne → project → environment variables):
 | `MAGPIE_GROUPS` | `opus=anthropic/claude-opus-4-9,openrouter/anthropic/claude-sonnet-4.9\|smart` | Groups separated by `;`, members by `,`, the mode after `\|`. |
 | `MAGPIE_ADMIN_TOKEN` | `adm-…` | The only token that may write providers, groups and keys. Without it, any configured key may. |
 | `MAGPIE_ALLOW_ANONYMOUS` | `1` | Serve callers with no key. **Only** for a gateway you keep private: the deployment is on the public internet. |
+| `MAGPIE_SETTINGS` | `{"theme":"dark","maskSecrets":true}` | Settings fields, as `settings.json` would hold them; a saved `settings.json` wins over this, and this wins over defaults. |
 
 With no key configured and no `MAGPIE_ALLOW_ANONYMOUS`, the gateway refuses
 every turn with a 401 that says how to set `MAGPIE_KEYS` — a public endpoint

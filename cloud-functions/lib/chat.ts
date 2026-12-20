@@ -225,7 +225,10 @@ export function buildChatResponse(ir: IrResponse, model: string): Json {
 
 /** Reads Chat's own stream into the representation. */
 export async function* readChatStream(events: AsyncIterable<{ data: string }>, model: string): AsyncGenerator<IrStreamEvent> {
-  let toolIndex = -1;
+  // A Chat stream may interleave two calls' argument deltas: index 0, index 1,
+  // then index 0 again. Each index keeps its own state, and a call is closed
+  // only where the stream stops naming it, never when another one speaks.
+  const calls = new Map<number, { id: string; name: string }>();
   let started = false;
   let finish: string | undefined;
   for await (const event of events) {
@@ -250,12 +253,17 @@ export async function* readChatStream(events: AsyncIterable<{ data: string }>, m
       if (text) yield { type: "text", text };
       for (const rawCall of asArray(delta.tool_calls)) {
         const call = asObject(rawCall);
-        const index = num(call.index) ?? toolIndex + 1;
+        const index = num(call.index) ?? calls.size;
         const fn = asObject(call.function);
-        if (index !== toolIndex) {
-          if (toolIndex >= 0) yield { type: "tool_end", index: toolIndex };
-          toolIndex = index;
-          yield { type: "tool_start", index, id: str(call.id) ?? `call_${index}`, name: str(fn.name) ?? "" };
+        const known = calls.get(index);
+        const id = str(call.id) ?? known?.id ?? `call_${index}`;
+        const name = str(fn.name) ?? known?.name ?? "";
+        if (!known) {
+          calls.set(index, { id, name });
+          yield { type: "tool_start", index, id, name };
+        } else if (name && !known.name) {
+          // A continuation that names the call it continues.
+          known.name = name;
         }
         const args = str(fn.arguments);
         if (args) yield { type: "tool_args", index, delta: args };
@@ -264,8 +272,8 @@ export async function* readChatStream(events: AsyncIterable<{ data: string }>, m
       if (reason) finish = reason;
     }
   }
-  if (toolIndex >= 0) yield { type: "tool_end", index: toolIndex };
-  if (finish) yield { type: "finish", finish: finishOf(finish, toolIndex >= 0), raw: finish };
+  for (const index of [...calls.keys()].sort((a, b) => a - b)) yield { type: "tool_end", index };
+  if (finish) yield { type: "finish", finish: finishOf(finish, calls.size > 0), raw: finish };
 }
 
 /** Writes the representation as Chat's stream, the shape OpenAI SDKs parse. */
