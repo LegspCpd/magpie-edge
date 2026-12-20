@@ -206,6 +206,8 @@ export const UI_SERVED: readonly string[] = [
   "provider/models",
   "provider/key",
   "providers/arrange",
+  "groups/template",
+  "groups/patterns",
 ];
 
 /** The paths in `UI_SERVED` that answer a POST rather than a GET. */

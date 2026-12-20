@@ -146,6 +146,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "GET" && path === "/api/groups") {
     return json({ groups: catalog.groups });
   }
+  if (req.method === "GET" && (path === "/api/groups/template" || path === "/api/groups/patterns")) {
+    // The Routing page offers templates and saved matching patterns; this
+    // deployment derives neither, and an empty list is the honest answer.
+    return json({ templates: [], patterns: [] });
+  }
   if (req.method === "GET" && path === "/api/keys") {
     return json({ keys: catalog.keys.map(maskKey) });
   }
@@ -281,7 +286,22 @@ async function writeGroup(req: Request, env: Env, catalog: { groups: Group[] }, 
   if (!isAdmin(env, caller)) return json({ error: { message: "only an admin token may write groups" } }, 403);
   const body = await readJson(req);
   if (!body.ok) return json({ error: { message: body.message } }, body.status);
-  const input = body.value as Partial<Group>;
+  const input = body.value as Partial<Group> & { members?: unknown };
+  // The page sends a member as "provider/model", or as the pair it drew the
+  // chip from ({provider, model}); both mean the same ref.
+  if (Array.isArray(input.members)) {
+    input.members = input.members
+      .map((member) => {
+        if (typeof member === "string") return member;
+        if (member && typeof member === "object") {
+          const pair = member as { provider?: string; model?: string; id?: string };
+          if (pair.id) return pair.id;
+          if (pair.provider && pair.model) return `${pair.provider}/${pair.model}`;
+        }
+        return "";
+      })
+      .filter((member): member is string => member.length > 0);
+  }
   if (!input.id || !Array.isArray(input.members)) return json({ error: { message: "a group needs an id and members" } }, 400);
   const group: Group = {
     id: input.id,
