@@ -15,6 +15,7 @@ import { checkKey, type Caller } from "./keys.js";
 import { recentRows, summarise } from "./usage.js";
 import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
 import { BUILTINS, pluginState } from "./plugins.js";
+import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
 
@@ -154,6 +155,20 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "GET" && (path === "/v1/magpie/usage" || path === "/api/usage")) {
     const rows = await recentRows(env);
     return json({ summary: summarise(rows), requests: rows.slice(-100).reverse() });
+  }
+
+  // The Providers page's write side, one action per call (`internal/gui/providers.go`).
+  if (req.method === "POST" && path === "/api/provider") {
+    return providerAction(req, env, caller, catalog, isAdmin(env, caller));
+  }
+  if (req.method === "POST" && path === "/api/provider/models") {
+    return listModels(req, env, catalog);
+  }
+  if (req.method === "POST" && path === "/api/provider/key") {
+    return revealKey(req, env, catalog, isAdmin(env, caller));
+  }
+  if (req.method === "POST" && path === "/api/providers/arrange") {
+    return arrange(req, env, catalog, isAdmin(env, caller));
   }
 
   // Writes: a provider, a group or a key, kept in the store the gateway reads.

@@ -14,7 +14,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { handle } from "../cloud-functions/lib/app.js";
 import { MemoryStore } from "../cloud-functions/lib/store.js";
-import { UI_SERVED } from "../cloud-functions/lib/ui.js";
+import { UI_SERVED, UI_WRITE } from "../cloud-functions/lib/ui.js";
 
 const ASSETS = path.join(process.cwd(), "internal", "gui", "assets");
 
@@ -45,7 +45,11 @@ async function answers(apiPath: string): Promise<number> {
 describe("the official UI's API surface", () => {
   it("answers every path the roadmap claims", async () => {
     const failures: string[] = [];
+    const writes = new Set(UI_WRITE);
     for (const apiPath of UI_SERVED) {
+      // A write-only route answers 501 to a GET by design: it is checked by
+      // tests/ui.test.ts with its own method and body.
+      if (writes.has(apiPath)) continue;
       const status = await answers(apiPath);
       if (status === 501) failures.push(`${apiPath} → 501`);
     }

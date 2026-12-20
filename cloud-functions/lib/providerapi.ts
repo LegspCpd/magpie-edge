@@ -1,0 +1,226 @@
+/**
+ * The Providers page's write side: save, delete, test, reveal a key, list a
+ * vendor's models.
+ *
+ * The Go app serves these as one action dispatch (`POST /api/provider`, with
+ * `action` in the body, in `internal/gui/providers.go`). The same actions are
+ * here, against the deployed provider pool; the ones that only make sense with
+ * a machine (a client certificate, an SSH tunnel, a Keychain item) are refused
+ * by name rather than silently ignored.
+ */
+import { json, readJson } from "./http.js";
+import { protocolFor } from "./model.js";
+import { presetByID, providerFromPreset } from "./presets.js";
+import type { Caller } from "./keys.ts";
+import type { Env, Provider } from "./types.ts";
+
+export interface ProviderPool {
+  providers: Provider[];
+}
+
+const TEST_TIMEOUT_MS = 15_000;
+
+export async function providerAction(req: Request, env: Env, caller: Caller, pool: ProviderPool, isAdmin: boolean): Promise<Response> {
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const input = body.value as Record<string, unknown>;
+  const action = typeof input.action === "string" ? input.action : "save";
+  const id = typeof input.id === "string" ? input.id : "";
+
+  switch (action) {
+    case "save":
+      return save(env, caller, pool, input, isAdmin);
+    case "delete":
+      return remove(env, pool, id, isAdmin);
+    case "test":
+      return test(env, pool, id);
+    default:
+      return json({ error: `action ${action} is not one this deployment serves` }, 501);
+  }
+}
+
+async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<string, unknown>, isAdmin: boolean): Promise<Response> {
+  void caller;
+  if (!isAdmin) return json({ error: "only an admin token may write providers" }, 403);
+  const id = typeof input.id === "string" ? input.id : typeof input.preset === "string" ? input.preset : "";
+  if (!id) return json({ error: "a provider needs an id or a preset" }, 400);
+
+  const existing = pool.providers.find((provider) => provider.id === id);
+  const preset = presetByID(typeof input.preset === "string" ? input.preset : id);
+  const shaped: Provider = existing ?? (preset ? providerFromPreset(preset, "", undefined) : undefined) ?? {
+    id,
+    name: id,
+    base: {},
+    api: "chat",
+    models: [],
+    enabled: true,
+  };
+
+  const models = Array.isArray(input.models)
+    ? input.models
+        .map((model) => (typeof model === "string" ? { id: model } : (model as { id?: string })))
+        .filter((model): model is { id: string } => typeof model?.id === "string")
+    : shaped.models;
+
+  const base = { ...shaped.base };
+  for (const protocol of ["chat", "responses", "anthropic", "gemini"] as const) {
+    const value = input[protocol];
+    if (typeof value === "string" && value.length > 0) base[protocol] = value.replace(/\/+$/, "");
+  }
+
+  const next: Provider = {
+    ...shaped,
+    name: typeof input.name === "string" && input.name ? input.name : shaped.name,
+    base,
+    api: (typeof input.api === "string" ? input.api : shaped.api) as Provider["api"],
+    key: typeof input.key === "string" && input.key.length > 0 ? input.key : shaped.key,
+    auth: (typeof input.auth === "string" ? input.auth : shaped.auth) as Provider["auth"],
+    headers: (input.headers as Record<string, string> | undefined) ?? shaped.headers,
+    models,
+    enabled: input.enabled !== false,
+  };
+
+  const others = pool.providers.filter((provider) => provider.id !== id);
+  await env.store.put("providers.json", [...others, next]);
+  return json({ provider: { id: next.id, name: next.name, enabled: next.enabled, models: next.models.map((model) => model.id) } });
+}
+
+async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean): Promise<Response> {
+  if (!isAdmin) return json({ error: "only an admin token may delete providers" }, 403);
+  if (!id) return json({ error: "no provider named" }, 400);
+  const next = pool.providers.filter((provider) => provider.id !== id);
+  await env.store.put("providers.json", next);
+  return json({ ok: true, deleted: id });
+}
+
+/**
+ * What "Test" asks: can this deployment reach the vendor with this key, and
+ * how long does it take. It asks the vendor's model list, the cheapest call
+ * every one of them serves.
+ */
+export async function test(env: Env, pool: ProviderPool, id: string): Promise<Response> {
+  const provider = pool.providers.find((entry) => entry.id === id);
+  if (!provider) return json({ error: `no provider ${id}` }, 404);
+  const protocol = protocolFor({ provider, model: provider.models[0]?.id ?? "" });
+  const base = (provider.base[protocol] ?? "").replace(/\/+$/, "");
+  if (!base) return json({ error: `${id} has no base URL for ${protocol}` }, 400);
+
+  const started = Date.now();
+  const controller = AbortSignal.timeout(TEST_TIMEOUT_MS);
+  try {
+    const res = await env.upstream(`${base}/models`, { headers: authHeaders(provider, protocol), signal: controller });
+    const millis = Date.now() - started;
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return json({ ok: false, status: res.status, millis, message: messageOf(text) || `${res.status} from ${id}` }, 200);
+    }
+    const count = (await modelsOf(res, protocol)).length;
+    return json({ ok: true, status: res.status, millis, models: count, message: `${count} models` }, 200);
+  } catch (e) {
+    return json({ ok: false, status: 0, millis: Date.now() - started, message: (e as Error).message }, 200);
+  }
+}
+
+/** `POST /api/provider/models`: the vendor's own list, for the Add sheet. */
+export async function listModels(req: Request, env: Env, pool: ProviderPool): Promise<Response> {
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const input = body.value as Record<string, unknown>;
+  const id = typeof input.id === "string" ? input.id : "";
+  const provider = pool.providers.find((entry) => entry.id === id);
+  const key = typeof input.key === "string" && input.key ? input.key : provider?.key;
+  const base = (provider?.base.chat ?? provider?.base.anthropic ?? provider?.base.gemini ?? provider?.base.responses ?? "").replace(/\/+$/, "");
+  if (!base) return json({ models: [], error: `no provider ${id}` }, 200);
+
+  const protocol = provider ? protocolFor({ provider, model: "" }) : "chat";
+  const started = Date.now();
+  try {
+    const res = await env.upstream(`${base}/models`, {
+      headers: authHeaders({ ...provider, key, id } as Provider, protocol),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return json({ models: [], error: messageOf(text) || `${res.status} from ${id}`, millis: Date.now() - started }, 200);
+    }
+    const models = await modelsOf(res, protocol);
+    return json({ models, millis: Date.now() - started }, 200);
+  } catch (e) {
+    return json({ models: [], error: (e as Error).message, millis: Date.now() - started }, 200);
+  }
+}
+
+/** `POST /api/provider/key`: the card's eye. A deployment only shows it to an admin. */
+export async function revealKey(req: Request, env: Env, pool: ProviderPool, isAdmin: boolean): Promise<Response> {
+  void env;
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const id = String((body.value as Record<string, unknown>).id ?? "");
+  if (!isAdmin) {
+    // The key belongs to the operator, and this endpoint is on the internet:
+    // a plain gateway key reads the model list, never the credentials.
+    return json({ error: "only an admin token may read a provider's key" }, 403);
+  }
+  const provider = pool.providers.find((entry) => entry.id === id);
+  if (!provider) return json({ error: `no provider ${id}` }, 404);
+  return json({ key: provider.key ?? "" });
+}
+
+/** `POST /api/providers/arrange`: the order the page shows them in. */
+export async function arrange(req: Request, env: Env, pool: ProviderPool, isAdmin: boolean): Promise<Response> {
+  if (!isAdmin) return json({ error: "only an admin token may reorder providers" }, 403);
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const order = (body.value as { order?: unknown }).order;
+  if (!Array.isArray(order)) return json({ error: "order must be a list of provider ids" }, 400);
+  const byId = new Map(pool.providers.map((provider) => [provider.id, provider]));
+  const sorted: Provider[] = [];
+  for (const id of order) if (typeof id === "string" && byId.has(id)) sorted.push(byId.get(id)!);
+  for (const provider of pool.providers) if (!sorted.includes(provider)) sorted.push(provider);
+  await env.store.put("providers.json", sorted);
+  return json({ ok: true, order: sorted.map((provider) => provider.id) });
+}
+
+function authHeaders(provider: Provider, protocol: string): Headers {
+  const headers = new Headers({ accept: "application/json" });
+  const key = provider.key;
+  if (!key) return headers;
+  const auth = provider.auth ?? (protocol === "anthropic" ? "x-api-key" : protocol === "gemini" ? "x-goog-api-key" : "bearer");
+  if (auth === "bearer") headers.set("authorization", `Bearer ${key}`);
+  else if (auth === "x-api-key") {
+    headers.set("x-api-key", key);
+    headers.set("anthropic-version", "2023-06-01");
+  } else if (auth === "x-goog-api-key") headers.set("x-goog-api-key", key);
+  return headers;
+}
+
+async function modelsOf(res: Response, protocol: string): Promise<{ id: string; name?: string }[]> {
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const list = Array.isArray(body.data)
+    ? (body.data as Record<string, unknown>[])
+    : Array.isArray(body.models)
+      ? (body.models as Record<string, unknown>[])
+      : [];
+  void protocol;
+  const out: { id: string; name?: string }[] = [];
+  for (const entry of list) {
+    const id = typeof entry.id === "string" ? entry.id : typeof entry.name === "string" ? entry.name.replace(/^models\//, "") : "";
+    if (!id) continue;
+    const name = typeof entry.display_name === "string" ? entry.display_name : typeof entry.displayName === "string" ? entry.displayName : undefined;
+    out.push(name ? { id, name } : { id });
+  }
+  return out;
+}
+
+function messageOf(text: string): string | undefined {
+  if (!text) return undefined;
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const error = parsed.error as Record<string, unknown> | string | undefined;
+    if (typeof error === "string") return error;
+    if (error && typeof error === "object" && typeof error.message === "string") return error.message;
+  } catch {
+    // Not JSON: the vendor's words are still the answer.
+  }
+  return text.slice(0, 300);
+}

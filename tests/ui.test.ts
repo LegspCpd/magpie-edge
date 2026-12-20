@@ -133,3 +133,81 @@ describe("paths this deployment does not serve", () => {
     expect(body.error).toContain("davsync/preview");
   });
 });
+
+describe("the Providers page's write side", () => {
+  function adminEnv() {
+    return { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY };
+  }
+
+  it("saves a provider, then lists the vendor's own models through it", async () => {
+    const store = new MemoryStore();
+    const saved = await post(
+      "/api/provider",
+      { action: "save", id: "moonshot", key: "sk-moon", models: ["kimi-k2.5"] },
+      adminEnv(),
+      store,
+    );
+    expect(saved.status).toBe(200);
+
+    const upstream = (async (input: string | URL | Request) => {
+      expect(String(input)).toBe("https://api.moonshot.cn/v1/models");
+      return new Response(JSON.stringify({ data: [{ id: "kimi-k2.5" }, { id: "kimi-k2-turbo" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const res = await handle({
+      request: new Request("https://gw.example/api/provider/models", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ id: "moonshot" }),
+      }),
+      env: adminEnv(),
+      store,
+      upstream,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.models.map((model: { id: string }) => model.id)).toEqual(["kimi-k2.5", "kimi-k2-turbo"]);
+  });
+
+  it("tests a provider against its vendor", async () => {
+    const upstream = (async () =>
+      new Response(JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }), { status: 200 })) as unknown as typeof fetch;
+    const res = await handle({
+      request: new Request("https://gw.example/api/provider", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ action: "test", id: "deepseek" }),
+      }),
+      env: { ...adminEnv(), MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store: new MemoryStore(),
+      upstream,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.ok).toBe(true);
+    expect(body.models).toBe(2);
+  });
+
+  it("keeps the order the page arranges", async () => {
+    const store = new MemoryStore();
+    const res = await post(
+      "/api/providers/arrange",
+      { order: ["moonshot", "deepseek"] },
+      { ...adminEnv(), MAGPIE_PROVIDERS: "deepseek=sk-a,moonshot=sk-b" },
+      store,
+    );
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.order).toEqual(["moonshot", "deepseek"]);
+  });
+
+  it("hides a key from a plain gateway key and shows it to an admin", async () => {
+    const env = { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-live-value" };
+    const denied = await post("/api/provider/key", { id: "deepseek" }, { ...env, MAGPIE_ADMIN_TOKEN: "someone-else" });
+    expect(denied.status).toBe(403);
+
+    const allowed = await post("/api/provider/key", { id: "deepseek" }, { ...env, MAGPIE_ADMIN_TOKEN: KEY });
+    const body = (await allowed.json()) as Record<string, any>;
+    expect(body.key).toBe("sk-live-value");
+  });
+});

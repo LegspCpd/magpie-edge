@@ -202,4 +202,11 @@ export const UI_SERVED: readonly string[] = [
   "status",
   "usage",
   "keys",
+  "provider",
+  "provider/models",
+  "provider/key",
+  "providers/arrange",
 ];
+
+/** The paths in `UI_SERVED` that answer a POST rather than a GET. */
+export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings"];
