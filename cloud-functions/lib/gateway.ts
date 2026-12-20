@@ -351,6 +351,13 @@ export async function* restoreEvents(
       continue;
     }
     if (event.type !== "text" && event.type !== "reasoning") {
+      // A held tail goes out before anything else does: a finish or a tool
+      // block must not be written while text of this turn is still buffered.
+      for (const field of ["text", "reasoning"] as const) {
+        if (!held[field]) continue;
+        yield { type: field, text: runAfterReply(hooks, held[field], ctx) } as IrStreamEvent;
+        held[field] = "";
+      }
       yield event;
       continue;
     }

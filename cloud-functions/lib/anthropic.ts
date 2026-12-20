@@ -467,6 +467,12 @@ export async function* writeAnthropicStream(events: AsyncIterable<IrStreamEvent>
         if (block === undefined) break;
         yield send("content_block_stop", { type: "content_block_stop", index: block });
         blockOfTool.delete(event.index);
+        // The block that just stopped is the open one: a later tool_start or
+        // the finish handler must not close it a second time.
+        if (open === "tool" && block === index) {
+          open = undefined;
+          index += 1;
+        }
         break;
       }
       case "usage":

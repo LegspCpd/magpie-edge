@@ -254,7 +254,7 @@ function fromArray(events: IrStreamEvent[]): AsyncIterable<IrStreamEvent> {
 }
 
 describe("the second review's findings", () => {
-  it("keeps a provider's stored headers when the editor saves without values", async () => {
+  it("keeps a credential header the page cannot see, and lets the rest be edited", async () => {
     const store = new MemoryStore();
     await store.put("providers.json", [
       {
@@ -265,28 +265,39 @@ describe("the second review's findings", () => {
         key: "tok",
         models: [{ id: "grok-4.7" }],
         enabled: true,
-        headers: { "x-grok-client-identifier": "grok-shell", "x-secret-thing": "keep-me" },
+        headers: { "x-grok-client-identifier": "grok-shell", "authorization-extra": "keep-me" },
       },
     ]);
 
-    // The editor is drawn from the card, which lists names and no values.
+    // The card carries an ordinary header's value and no credential's value.
+    const listed = await handle({
+      request: new Request("https://gw.example/api/providers", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY },
+      store,
+    });
+    const card = ((await listed.json()) as Record<string, any>).providers[0];
+    expect(card.headers["x-grok-client-identifier"]).toBe("grok-shell");
+    expect(card.headers["authorization-extra"]).toBe("");
+
+    // The editor deleted the ordinary header and kept the credential row.
     const res = await handle({
       request: new Request("https://gw.example/api/provider/save", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
-        body: JSON.stringify({ id: "grok", name: "Grok", headers: {} }),
+        body: JSON.stringify({ id: "grok", name: "Grok", headers: { "authorization-extra": "" } }),
       }),
       env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY },
       store,
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, any>;
-    // The page assigns this to its list and draws it.
+    // The page assigns this to its list and draws it, so it holds the cards.
     expect(Array.isArray(body.providers)).toBe(true);
+    expect(body.providers[0].key?.set).toBe(true);
 
     const saved = (await store.get("providers.json")) as Record<string, any>[];
-    expect(saved[0].headers["x-grok-client-identifier"]).toBe("grok-shell");
-    expect(saved[0].headers["x-secret-thing"]).toBe("keep-me");
+    expect(saved[0].headers["x-grok-client-identifier"]).toBeUndefined();
+    expect(saved[0].headers["authorization-extra"]).toBe("keep-me");
   });
 
   it("puts back a masked value inside reasoning, not only text", async () => {
@@ -368,5 +379,63 @@ describe("the second review's findings", () => {
     expect(write.status).toBe(503);
     const body = (await write.json()) as Record<string, any>;
     expect(body.code).toBe("no_store");
+  });
+});
+
+
+describe("the third review's regressions", () => {
+  it("stops each Anthropic tool block once", async () => {
+    const { writeAnthropicStream } = await import("../cloud-functions/lib/anthropic.js");
+    const events: IrStreamEvent[] = [
+      { type: "tool_start", index: 0, id: "t0", name: "read" },
+      { type: "tool_args", index: 0, delta: "{}" },
+      { type: "tool_end", index: 0 },
+      { type: "finish", finish: "tool_calls" },
+    ];
+    const frames: string[] = [];
+    for await (const chunk of writeAnthropicStream(fromArray(events), "m", "msg_1")) frames.push(new TextDecoder().decode(chunk));
+    const text = frames.join("");
+    const stops = text.match(/"type":"content_block_stop","index":0/g) ?? [];
+    expect(stops).toHaveLength(1);
+  });
+
+  it("writes held text before the finish, not after it", async () => {
+    const masks = new Map([["«magpie:1»", "sk-live-abcdef123456"]]);
+    const hooks = activeHooks(BUILTINS, { maskSecrets: true });
+    const events: IrStreamEvent[] = [
+      { type: "text", text: "your key is «magpie:1»" },
+      { type: "finish", finish: "stop" },
+    ];
+    let text = "";
+    let finishAt = -1;
+    let lastTextAt = -1;
+    let index = 0;
+    for await (const event of restoreEvents(fromArray(events), hooks, { masks })) {
+      if (event.type === "text") {
+        text += event.text;
+        lastTextAt = index;
+      } else if (event.type === "finish") {
+        finishAt = index;
+      }
+      index += 1;
+    }
+    expect(text).toBe("your key is sk-live-abcdef123456");
+    // Every piece of text is written before the finish event.
+    expect(lastTextAt).toBeLessThan(finishAt);
+  });
+
+  it("does not touch the store when no sign-in needs renewing", async () => {
+    const { refreshAccounts } = await import("../cloud-functions/lib/vendors/accounts.js");
+    const store = new MemoryStore();
+    let reads = 0;
+    const realGet = store.get.bind(store);
+    store.get = async (name: string) => {
+      reads += 1;
+      return realGet(name);
+    };
+    const result = await refreshAccounts(store, { vars: {}, store, upstream: (async () => new Response("{}")) as unknown as typeof fetch, now: () => Date.now() });
+    expect(result.saved).toBe(0);
+    // One read: the account index. No backoff read, no write.
+    expect(reads).toBeLessThanOrEqual(1);
   });
 });

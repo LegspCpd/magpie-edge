@@ -146,14 +146,21 @@ export function providerCard(provider: Provider): Record<string, unknown> {
   };
 }
 
-/** Header names a card may show: never one that carries a credential. */
+/**
+ * The headers a card shows: an ordinary one with its value, so the editor can
+ * edit or delete it; a credential-bearing one as a row with no value, which
+ * the save keeps unless the caller names it in `removeHeaders`.
+ */
 export function headerNames(headers: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const name of Object.keys(headers)) {
-    if (/authorization|api-key|apikey|cookie|token|secret|signature/i.test(name)) continue;
-    out[name] = "";
+  for (const [name, value] of Object.entries(headers)) {
+    out[name] = isCredentialName(name) ? "" : value;
   }
   return out;
+}
+
+function isCredentialName(name: string): boolean {
+  return /authorization|api-key|apikey|cookie|token|secret|signature/i.test(name);
 }
 
 function hostOf(provider: Provider): string {

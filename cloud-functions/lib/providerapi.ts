@@ -9,6 +9,7 @@
  * by name rather than silently ignored.
  */
 import { json, readJson } from "./http.js";
+import { providerCard } from "./ui.js";
 import { protocolFor } from "./model.js";
 import { presetByID, providerFromPreset } from "./presets.js";
 import type { Caller } from "./keys.ts";
@@ -85,7 +86,7 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
   await env.store.put("providers.json", saved);
   // The page assigns the answer to its list and draws it, so a write answers
   // with the list itself (`providers.providers` in app.js).
-  return json({ providers: saved.map((provider) => ({ id: provider.id, name: provider.name, enabled: provider.enabled, models: provider.models.map((model) => model.id) })) });
+  return json({ providers: saved.map(providerCard) });
 }
 
 async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean): Promise<Response> {
@@ -93,34 +94,48 @@ async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean
   if (!id) return json({ error: "no provider named" }, 400);
   const next = pool.providers.filter((provider) => provider.id !== id);
   await env.store.put("providers.json", next);
-  return json({ providers: next.map((provider) => ({ id: provider.id, name: provider.name, enabled: provider.enabled, models: provider.models.map((model) => model.id) })) });
+  return json({ providers: next.map(providerCard) });
 }
 
 /**
  * The headers a save leaves behind.
  *
- * The editor is drawn from the card, which lists header *names* and no values
- * (a value can be a credential), so its draft carries every name with an empty
- * value and `headersOf()` sends only the rows that have one. Treating that as
- * "no headers" would erase the vendor's own client headers and the operator's
- * credentials on every save, so a name with no value keeps what is stored, and
- * a header is removed only by naming it in `removeHeaders`.
+ * The card carries every header's real value except a credential-bearing
+ * one, whose value is never sent to a page; the editor draws those rows and
+ * sends back the ones it kept, so the incoming map is authoritative for the
+ * names it carries (a row deleted in the editor is a header deleted here).
+ * A credential-bearing header is kept unless `removeHeaders` names it — the
+ * page cannot see its value, so it cannot have edited it.
  */
 export function mergeHeaders(
   stored: Record<string, string> | undefined,
   incoming: unknown,
   remove: unknown,
 ): Record<string, string> | undefined {
-  const out: Record<string, string> = { ...(stored ?? {}) };
+  const kept: Record<string, string> = {};
+  const given = new Set<string>();
   if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
     for (const [name, value] of Object.entries(incoming as Record<string, unknown>)) {
-      if (typeof value === "string" && value.length > 0) out[name] = value;
+      if (typeof value !== "string") continue;
+      given.add(name);
+      if (value.length > 0) kept[name] = value;
+      else if (stored?.[name]) kept[name] = stored[name];
     }
   }
-  if (Array.isArray(remove)) {
-    for (const name of remove) if (typeof name === "string") delete out[name];
+  for (const [name, value] of Object.entries(stored ?? {})) {
+    if (given.has(name)) continue;
+    if (!isCredentialHeader(name)) continue;
+    kept[name] = value;
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+  if (Array.isArray(remove)) {
+    for (const name of remove) if (typeof name === "string") delete kept[name];
+  }
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/** A header whose value is a credential: never drawn in a page. */
+export function isCredentialHeader(name: string): boolean {
+  return /authorization|api-key|apikey|cookie|token|secret|signature/i.test(name);
 }
 
 /**

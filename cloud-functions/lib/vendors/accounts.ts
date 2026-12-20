@@ -134,7 +134,10 @@ export function providerOf(vendor: VendorSpec, account: Account): Provider {
  */
 export async function refreshAccounts(store: Store, env: Env): Promise<{ saved: number; errors: string[] }> {
   const accounts = await listAccounts(store);
+  // No sign-in, no read and no write: this runs on every completion.
+  if (!accounts.some((account) => needsRefresh(account, env.now()))) return { saved: 0, errors: [] };
   const backoff = await readBackoff(store);
+  let touched = false;
   let saved = 0;
   const errors: string[] = [];
   for (const account of accounts) {
@@ -148,6 +151,7 @@ export async function refreshAccounts(store: Store, env: Env): Promise<{ saved: 
       // A refusal costs a vendor call and up to twenty seconds; the next
       // request must not pay it again.
       backoff[key] = env.now() + 10 * 60_000;
+      touched = true;
       continue;
     }
     if (!result.changed) continue;
@@ -167,12 +171,14 @@ export async function refreshAccounts(store: Store, env: Env): Promise<{ saved: 
     if (!written) {
       errors.push(`${account.vendor}: the renewed sign-in could not be saved; import it again`);
       backoff[key] = env.now() + 10 * 60_000;
+      touched = true;
       continue;
     }
+    if (backoff[key] !== undefined) touched = true;
     delete backoff[key];
     saved += 1;
   }
-  await writeBackoff(store, backoff);
+  if (touched) await writeBackoff(store, backoff);
   return { saved, errors };
 }
 
