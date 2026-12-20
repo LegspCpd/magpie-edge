@@ -40,6 +40,7 @@ func TestLibraryUnsetCountsEveryField(t *testing.T) {
 		"Instructions": func(l *library.Bundle) { l.Instructions.NoMemory = true },
 		"Texts":        func(l *library.Bundle) { l.Texts = map[string]string{"default": "Be brief."} },
 		"Extra":        func(l *library.Bundle) { l.Extra = map[string]string{"claude": "Use bun."} },
+		"Subs":         func(l *library.Bundle) { l.Subs = map[string]map[string]string{"default": {"style.md": "Be brief."}} },
 		"MCP":          func(l *library.Bundle) { l.MCP = []*library.Server{{Name: "github"}} },
 		"Skills":       func(l *library.Bundle) { l.Skills = []*library.CarriedSkill{{Name: "pdf"}} },
 		"Subagents":    func(l *library.Bundle) { l.Subagents = &[]*library.Subagent{{Name: "reviewer"}} },
