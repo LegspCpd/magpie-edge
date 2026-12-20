@@ -10,6 +10,8 @@ import { newRecordId } from "../usage.js";
 import type { Store, Provider } from "../types.js";
 import type { Account, VendorSpec } from "./contract.js";
 import { vendorByID, servableVendors } from "./specs.js";
+import { needsRefresh, refreshAccount } from "./refresh.js";
+import type { Env } from "../types.js";
 
 const PREFIX = "accounts/";
 
@@ -115,6 +117,26 @@ export function providerOf(vendor: VendorSpec, account: Account): Provider {
     models: vendor.models.map((id) => ({ id })),
     enabled: true,
   };
+}
+
+/**
+ * Renews the accounts that are about to expire, saving what a vendor's token
+ * endpoint gave back. An account that could not be renewed is left as it is
+ * (it fails at the vendor, which says why) — never dropped.
+ */
+export async function refreshAccounts(store: Store, env: Env): Promise<{ saved: number; errors: string[] }> {
+  const accounts = await listAccounts(store);
+  let saved = 0;
+  const errors: string[] = [];
+  for (const account of accounts) {
+    if (!needsRefresh(account, env.now())) continue;
+    const result = await refreshAccount(account, env);
+    if (result.error) errors.push(result.error);
+    if (!result.changed) continue;
+    await store.put(accountKey(result.account.vendor, result.account.id), result.account);
+    saved += 1;
+  }
+  return { saved, errors };
 }
 
 /** Every account, as the providers the gateway routes to. One per vendor: the first account wins. */

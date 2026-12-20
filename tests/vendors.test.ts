@@ -146,3 +146,51 @@ describe("the marketplace's vendor plugins", () => {
     expect(vendorByID("grok")?.api).toBe("chat");
   });
 });
+
+describe("keeping an imported sign-in alive", () => {
+  it("renews Factory's through WorkOS and keeps the new pair", async () => {
+    const store = new MemoryStore();
+    const now = Date.now();
+    await importAccount(
+      store,
+      { vendor: "factory", key: "old-access", refreshToken: "refresh-1", expiresAt: now - 1000, extra: { org: "org_1" } },
+      now,
+    );
+
+    let form = "";
+    const upstream = (async (input: string | URL | Request, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.workos.com/user_management/authenticate");
+      form = String(init?.body);
+      return new Response(JSON.stringify({ access_token: "new-access", refresh_token: "refresh-2", expires_in: 3600 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const { refreshAccounts } = await import("../cloud-functions/lib/vendors/accounts.js");
+    const result = await refreshAccounts(store, { vars: {}, store, upstream, now: () => Date.now() });
+    expect(result.saved).toBe(1);
+    expect(form).toContain("grant_type=refresh_token");
+    expect(form).toContain("refresh_token=refresh-1");
+    expect(form).toContain("organization_id=org_1");
+
+    const accounts = await listAccounts(store);
+    expect(accounts[0].key).toBe("new-access");
+    expect(accounts[0].refreshToken).toBe("refresh-2");
+    expect(accounts[0].expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it("says which vendors it cannot renew instead of failing silently", async () => {
+    const store = new MemoryStore();
+    await importAccount(store, { vendor: "grok", key: "old", refreshToken: "r", expiresAt: Date.now() - 1 }, Date.now());
+    const { refreshAccounts } = await import("../cloud-functions/lib/vendors/accounts.js");
+    const result = await refreshAccounts(store, {
+      vars: {},
+      store,
+      upstream: (async () => new Response("{}")) as unknown as typeof fetch,
+      now: () => Date.now(),
+    });
+    expect(result.saved).toBe(0);
+    expect(result.errors.join(" ")).toContain("import it again");
+  });
+});
