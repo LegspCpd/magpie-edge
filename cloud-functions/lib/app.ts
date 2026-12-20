@@ -12,8 +12,10 @@ import { handleCompletion, parse, resolveModel } from "./gateway.js";
 import { errorResponse, json, readJson, text } from "./http.js";
 import type { IrUsage } from "./ir.js";
 import { checkKey, type Caller } from "./keys.js";
-import { PRESETS } from "./presets.js";
 import { recentRows, summarise } from "./usage.js";
+import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
+import { BUILTINS, pluginState } from "./plugins.js";
+import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
 
 const VERSION = "0.1.0-edge";
@@ -108,9 +110,37 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return handleCompletion(forwarded, env, "gemini", catalog, caller);
   }
 
-  // The web UI's reads.
+  // The web UI's reads, in the shapes `internal/gui` writes.
+  if (req.method === "GET" && path === "/api/state") {
+    return stateRoute(env, catalog, new URL(req.url).origin);
+  }
+  if (req.method === "GET" && path === "/api/settings") {
+    return settingsRoute(env);
+  }
+  if (req.method === "POST" && path === "/api/settings") {
+    return settingsWrite(req, env);
+  }
   if (req.method === "GET" && path === "/api/providers") {
-    return json({ providers: catalog.providers.map(maskProvider), presets: PRESETS.map((preset) => ({ id: preset.id, name: preset.name, api: preset.api })) });
+    return providersRoute(catalog, url);
+  }
+  if (req.method === "GET" && path === "/api/providers/groups") {
+    return groupsRoute(catalog);
+  }
+  if (req.method === "GET" && (path === "/api/models" || path === "/api/agent-models")) {
+    return modelsRoute(catalog);
+  }
+  if (req.method === "GET" && path === "/api/plugins") {
+    const settings = await loadSettings(env);
+    return json({
+      plugins: BUILTINS.map((plugin) => ({
+        id: plugin.id,
+        name: plugin.name,
+        kind: plugin.kind,
+        summary: plugin.summary,
+        builtin: true,
+        ...pluginState([plugin], settings)[plugin.id],
+      })),
+    });
   }
   if (req.method === "GET" && path === "/api/groups") {
     return json({ groups: catalog.groups });
@@ -132,6 +162,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "POST" && path === "/api/keys") return writeKey(req, env, catalog, caller);
   const deleteProvider = /^\/api\/providers\/([^/]+)$/.exec(path);
   if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]));
+
+  // A page that asks for something this deployment does not serve yet is told
+  // so in its own shape, rather than by a 404 it cannot parse.
+  if (path.startsWith("/api/")) return notOnServer(path.slice("/api/".length));
 
   return json({ error: { message: `no route for ${req.method} ${path}`, type: "not_found" } }, 404);
 }

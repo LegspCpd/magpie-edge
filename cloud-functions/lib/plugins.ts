@@ -1,0 +1,212 @@
+/**
+ * Plugins: the same extension points magpie's Go plugins serve, in process.
+ *
+ * The Go app runs third-party plugins in a JS host process (`internal/plugin`,
+ * moejs) because a plugin there can outlive a request and hold its own state.
+ * A function cannot, so a plugin here is a module with a hook and no state of
+ * its own; `BUILTINS` names the ones that make sense on a server, and the
+ * rest are listed as unavailable with why, rather than silently missing.
+ */
+import type { IrRequest } from "./ir.js";
+import type { Settings } from "./settings.js";
+
+export interface PluginState {
+  enabled: boolean;
+  /** Why it cannot run here, when it cannot. */
+  unavailable?: string;
+}
+
+export interface PluginHooks {
+  /** Before a request is translated and sent: mask, rewrite, add a header. */
+  beforeRequest?(ir: IrRequest, ctx: PluginContext): IrRequest;
+  /** After an answer is read: put back what `beforeRequest` masked. */
+  afterReply?(text: string, ctx: PluginContext): string;
+}
+
+export interface Plugin {
+  id: string;
+  name: string;
+  kind: "middleware" | "routing" | "tool" | "observability" | "sessions" | "library";
+  summary: string;
+  hooks?: PluginHooks;
+  /** Whether it does anything for this deployment, from the settings. */
+  enabledBy(settings: Settings): boolean;
+  unavailable?: string;
+}
+
+export interface PluginContext {
+  masks: Map<string, string>;
+}
+
+/**
+ * The built-ins magpie compiles in (`plugins/*`), what each becomes here, and
+ * why one does not carry over.
+ */
+export const BUILTINS: readonly Plugin[] = [
+  {
+    id: "redact",
+    name: "Mask secrets",
+    kind: "middleware",
+    summary: "Keys, tokens and emails in a prompt go as placeholders and come back in the reply",
+    hooks: {
+      beforeRequest(ir, ctx) {
+        for (const message of ir.messages) {
+          for (const part of message.parts) {
+            if (part.type === "text") part.text = maskText(part.text, ctx.masks);
+          }
+        }
+        ir.system = ir.system.map((block) => maskText(block, ctx.masks));
+        return ir;
+      },
+      afterReply(text, ctx) {
+        return restoreText(text, ctx.masks);
+      },
+    },
+    enabledBy: (settings) => settings.maskSecrets === true,
+  },
+  {
+    id: "routing",
+    name: "Routing strategies",
+    kind: "routing",
+    summary: "The group modes the gateway itself serves (order, rotate, usage, weight, smart, cheap, fast)",
+    enabledBy: () => true,
+  },
+  {
+    id: "usage",
+    name: "Usage ledger",
+    kind: "observability",
+    summary: "One row per request, in Blob",
+    enabledBy: () => true,
+  },
+  {
+    id: "groups",
+    name: "Routing groups",
+    kind: "routing",
+    summary: "group/<id> over several providers, with failover",
+    enabledBy: () => true,
+  },
+  {
+    id: "budget",
+    name: "Budget",
+    kind: "routing",
+    summary: "A spend cap per key or provider",
+    enabledBy: () => false,
+    unavailable: "needs a price table and a spend store: not ported yet",
+  },
+  {
+    id: "library",
+    name: "Library",
+    kind: "library",
+    summary: "Instructions, MCP servers and skills written into each agent's files",
+    enabledBy: () => false,
+    unavailable: "writes another app's files on the user's machine: nothing to write on a server",
+  },
+  {
+    id: "sessions",
+    name: "Sessions",
+    kind: "sessions",
+    summary: "Reading each agent's own session files",
+    enabledBy: () => false,
+    unavailable: "reads files that exist on a user's machine, not on a deployment",
+  },
+  {
+    id: "search",
+    name: "Web search",
+    kind: "tool",
+    summary: "A search API for a model that cannot search",
+    enabledBy: () => false,
+    unavailable: "needs per-API search keys and the vendor's answer shapes: not ported yet",
+  },
+  {
+    id: "otel",
+    name: "OpenTelemetry",
+    kind: "observability",
+    summary: "Export traces and metrics over OTLP",
+    enabledBy: () => false,
+    unavailable: "needs an OTLP endpoint setting and the SDK: not ported yet",
+  },
+  {
+    id: "rotation",
+    name: "Account rotation",
+    kind: "routing",
+    summary: "Moving a turn to another account of the same provider",
+    enabledBy: () => false,
+    unavailable: "a server has no subscription accounts to rotate; groups fail over between providers",
+  },
+  {
+    id: "warmups",
+    name: "Warm-ups",
+    kind: "middleware",
+    summary: "A cheap first turn to warm a vendor's cache",
+    enabledBy: () => false,
+    unavailable: "not ported yet",
+  },
+  {
+    id: "middleware",
+    name: "JS gateway middleware",
+    kind: "middleware",
+    summary: "Community plugins that rewrite requests and replies",
+    enabledBy: () => false,
+    unavailable: "the JS plugin host needs a long-lived process: an in-process plugin registry covers the built-ins",
+  },
+];
+
+export function pluginState(plugins: readonly Plugin[], settings: Settings): Record<string, PluginState> {
+  const out: Record<string, PluginState> = {};
+  for (const plugin of plugins) {
+    out[plugin.id] = plugin.unavailable ? { enabled: false, unavailable: plugin.unavailable } : { enabled: plugin.enabledBy(settings) };
+  }
+  return out;
+}
+
+export function activeHooks(plugins: readonly Plugin[], settings: Settings): PluginHooks[] {
+  return plugins.filter((plugin) => plugin.hooks && !plugin.unavailable && plugin.enabledBy(settings)).map((plugin) => plugin.hooks!);
+}
+
+/** Runs every enabled `beforeRequest`, in the order they are listed. */
+export function runBeforeRequest(hooks: PluginHooks[], ir: IrRequest, ctx: PluginContext): IrRequest {
+  let out = ir;
+  for (const hook of hooks) out = hook.beforeRequest?.(out, ctx) ?? out;
+  return out;
+}
+
+export function runAfterReply(hooks: PluginHooks[], text: string, ctx: PluginContext): string {
+  let out = text;
+  for (const hook of hooks) out = hook.afterReply?.(out, ctx) ?? out;
+  return out;
+}
+
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{8,}\b/g, // OpenAI, DeepSeek, Moonshot and the rest
+  /\bsk-ant-[A-Za-z0-9_-]{8,}\b/g, // Anthropic
+  /\bAIza[0-9A-Za-z_-]{20,}\b/g, // Google
+  /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, // GitHub
+  /\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g, // Slack
+  /\bAKIA[0-9A-Z]{16}\b/g, // AWS
+  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, // an email
+];
+
+/**
+ * Replaces what looks like a secret with a placeholder the vendor will not
+ * read as one, remembering it so the reply can be put back. The same value
+ * twice is the same placeholder, so a conversation stays readable.
+ */
+export function maskText(text: string, masks: Map<string, string>): string {
+  let out = text;
+  for (const pattern of SECRET_PATTERNS) {
+    out = out.replace(pattern, (match) => {
+      for (const [placeholder, value] of masks) if (value === match) return placeholder;
+      const placeholder = `«magpie:${masks.size + 1}»`;
+      masks.set(placeholder, match);
+      return placeholder;
+    });
+  }
+  return out;
+}
+
+export function restoreText(text: string, masks: Map<string, string>): string {
+  if (masks.size === 0) return text;
+  let out = text;
+  for (const [placeholder, value] of masks) out = out.split(placeholder).join(value);
+  return out;
+}

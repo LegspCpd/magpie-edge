@@ -1,0 +1,205 @@
+/**
+ * The pages the official web UI asks for, as a serverless gateway can answer
+ * them.
+ *
+ * The Go app writes these under `internal/gui` (`api.go`'s `state`,
+ * `providers.go`'s provider cards, `settings.go`'s settingsJSON). The field
+ * names are the UI's contract, so they are mirrored here, one endpoint at a
+ * time, and `edge/ui-coverage.json` records which of the UI's own requests
+ * this deployment answers.
+ */
+import { json, readJson } from "./http.js";
+import type { GatewayKey, Group, Provider, Store } from "./types.js";
+import type { Settings } from "./settings.js";
+import { defaultSettings, saveSettings } from "./settings.js";
+import { PRESETS } from "./presets.js";
+
+export interface Catalog {
+  providers: Provider[];
+  groups: Group[];
+  keys: GatewayKey[];
+}
+
+/** `GET /api/state` — what the page reads before it draws anything. */
+export async function stateRoute(env: { store: Store; vars: Record<string, string | undefined> }, catalog: Catalog, host: string): Promise<Response> {
+  const settings = await loadSettings(env);
+  const served = catalog.providers.filter((p) => p.enabled).reduce((sum, p) => sum + p.models.length, 0);
+  return json({
+    // No agent is installed on a server: the UI's Agents, Sessions and Library
+    // pages have nothing to read here, and gateway mode hides them.
+    agents: [],
+    clients: [],
+    profiles: [],
+    catalog: served > 0 ? "server" : "",
+    settings: settingsForUI(settings),
+    jsRoutings: [],
+    fx: { rate: 0, at: 0, from: "" },
+    served,
+    gateway: host,
+    gatewayMode: true,
+    gatewayWhy: "this deployment serves a gateway only: there is no local machine for agents, sessions or the library",
+    optionLists: [],
+    options: [],
+  });
+}
+
+/** The settings JSON the page reads: every field, defaults filled in. */
+export function settingsForUI(settings: Settings): Record<string, unknown> {
+  return { ...settings } as Record<string, unknown>;
+}
+
+export async function loadSettings(env: { store: Store }): Promise<Settings> {
+  const stored = await env.store.get("settings.json").catch(() => undefined);
+  const base = defaultSettings();
+  if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+    return { ...base, ...(stored as Settings) };
+  }
+  return base;
+}
+
+/** `GET /api/settings` — the Settings page's own read. */
+export async function settingsRoute(env: { store: Store }): Promise<Response> {
+  const settings = await loadSettings(env);
+  return json({ settings: settingsForUI(settings), settingsJSON: settingsForUI(settings) });
+}
+
+/** `POST /api/settings` — one field at a time, as the page sends it. */
+export async function settingsWrite(req: Request, env: { store: Store }): Promise<Response> {
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const patch = body.value as Record<string, unknown>;
+  const current = await loadSettings(env);
+  const next = { ...current, ...patch } as Settings;
+  await saveSettings(env.store, next);
+  return json({ settings: settingsForUI(next) });
+}
+
+/** `GET /api/providers` — the Providers page's cards, keys masked. */
+export async function providersRoute(catalog: Catalog, url: URL): Promise<Response> {
+  const providers = catalog.providers.map((provider) => providerCard(provider));
+  return json({
+    providers,
+    presets: PRESETS.map((preset) => ({
+      id: preset.id,
+      name: preset.name,
+      api: preset.api,
+      base: preset.base,
+      models: preset.models,
+      keyless: preset.keyless === true,
+    })),
+    groups: catalog.groups,
+    // What the Add sheet asks before it shows a preset: everything here is
+    // served by this deployment, so nothing is "coming".
+    fetching: false,
+    last: url.searchParams.get("last") === "1",
+  });
+}
+
+/** One provider as the page draws it (`providerJSON` in `internal/gui/providers.go`). */
+export function providerCard(provider: Provider): Record<string, unknown> {
+  const chat = provider.base.chat ?? "";
+  return {
+    id: provider.id,
+    name: provider.name,
+    icon: provider.id,
+    preset: provider.id,
+    host: hostOf(provider),
+    chat,
+    responses: provider.base.responses ?? "",
+    anthropic: provider.base.anthropic ?? "",
+    gemini: provider.base.gemini ?? "",
+    catalog: "",
+    website: "",
+    keysUrl: "",
+    // A masked key: enough for the card to say one is set, never the key.
+    key: provider.key ? `${provider.key.slice(0, 4)}…${provider.key.slice(-4)}` : "",
+    hasKey: Boolean(provider.key),
+    enabled: provider.enabled,
+    models: provider.models.map((model) => model.id),
+    modelList: provider.models.map((model) => ({ id: model.id, name: model.name ?? model.id, api: model.api ?? "" })),
+    headers: provider.headers ?? {},
+    searches: false,
+    pinUpstream: false,
+    unredacted: false,
+    replayReasoning: false,
+    insecureTLS: false,
+    takesInsecureTLS: false,
+    http1: false,
+    // Serverless: no local network, no mTLS, no keychain.
+    local: false,
+  };
+}
+
+function hostOf(provider: Provider): string {
+  for (const base of Object.values(provider.base)) {
+    if (!base) continue;
+    try {
+      return new URL(base).host;
+    } catch {
+      continue;
+    }
+  }
+  return "";
+}
+
+/** `GET /api/providers/groups` — the Routing page's groups. */
+export function groupsRoute(catalog: Catalog): Response {
+  return json({ groups: catalog.groups });
+}
+
+/** `GET /api/models` — every model an agent may pick, as the pages filter them. */
+export function modelsRoute(catalog: Catalog): Response {
+  const models: Record<string, unknown>[] = [];
+  for (const provider of catalog.providers) {
+    if (!provider.enabled) continue;
+    for (const model of provider.models) {
+      models.push({
+        id: `${provider.id}/${model.id}`,
+        name: model.name ?? model.id,
+        provider: provider.id,
+        api: model.api ?? provider.api,
+        icon: provider.id,
+      });
+    }
+  }
+  for (const group of catalog.groups) {
+    models.push({ id: `group/${group.id}`, name: group.name ?? group.id, provider: "group", api: "group", icon: "group" });
+  }
+  return json({ models });
+}
+
+/**
+ * A path the UI asks for that this deployment does not serve yet.
+ *
+ * Answering with a JSON error and `code: "not_on_server"` is better than a
+ * 404: the page says what happened instead of failing to parse an HTML proxy
+ * error (the Go UI's own `notJSON` path).
+ */
+export function notOnServer(path: string): Response {
+  return json(
+    {
+      error: `this deployment does not serve /api/${path} yet`,
+      code: "not_on_server",
+    },
+    501,
+  );
+}
+
+/**
+ * The `/api/*` paths this deployment answers (`/api/` left off), the same
+ * routes `app.ts` registers. `tests/coverage.test.ts` holds it to the paths
+ * the UI's own scripts ask for, so the number only moves when a route lands.
+ */
+export const UI_SERVED: readonly string[] = [
+  "state",
+  "settings",
+  "providers",
+  "providers/groups",
+  "models",
+  "agent-models",
+  "plugins",
+  "groups",
+  "status",
+  "usage",
+  "keys",
+];

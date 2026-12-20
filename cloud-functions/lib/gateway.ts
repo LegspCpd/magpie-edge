@@ -20,6 +20,8 @@ import { protocolFor, resolveModel, targetRef, type ResolvedModel, type Target }
 import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
 import { newRecordId, recordUsage } from "./usage.js";
 import { keyAllows } from "./keys.js";
+import { loadSettings } from "./ui.js";
+import { BUILTINS, activeHooks, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
 import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, Protocol } from "./types.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
@@ -63,6 +65,20 @@ export async function handleCompletion(
     return errorResponse(from, 403, `this key may not use ${ir.model}`, "permission_error");
   }
 
+  // A plugin that rewrites the request runs once, before any candidate sees
+  // it, and its placeholders are put back in whatever answer comes out.
+  const pluginContext: PluginContext = { masks: new Map() };
+  let replyHooks: PluginHooks[] = [];
+  try {
+    const settings = await loadSettings(env);
+    replyHooks = activeHooks(BUILTINS, settings);
+    if (replyHooks.length > 0) ir = runBeforeRequest(replyHooks, ir, pluginContext);
+  } catch {
+    // A settings file that cannot be read means the defaults, never "run the
+    // plugin anyway".
+    replyHooks = [];
+  }
+
   const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
   if (resolved.targets.length === 0) return errorResponse(from, 404, resolved.error ?? `no provider serves ${ir.model}`);
 
@@ -79,7 +95,7 @@ export async function handleCompletion(
     attemptNo += 1;
     const attemptStart = env.now();
     const upstreamProtocol = protocolFor(target);
-    const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, body.bytes, target, Boolean(resolved.group), caller);
+    const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, body.bytes, target, Boolean(resolved.group), caller, replyHooks, pluginContext);
 
     if (outcome.ok) {
       attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, millis: env.now() - attemptStart, keyId: target.provider.id });
@@ -125,6 +141,8 @@ async function attemptOnce(
   target: Target,
   inGroup: boolean,
   caller: Caller,
+  replyHooks: PluginHooks[] = [],
+  pluginContext: PluginContext = { masks: new Map() },
 ): Promise<Outcome> {
   void caller;
   const base = upstreamURL(target, to);
@@ -168,6 +186,10 @@ async function attemptOnce(
       };
     }
     const parsed = parseResponse(to, json);
+    if (replyHooks.length > 0) {
+      parsed.text = runAfterReply(replyHooks, parsed.text, pluginContext);
+      parsed.reasoning = runAfterReply(replyHooks, parsed.reasoning, pluginContext);
+    }
     const clientBody = responseFor(from, parsed, ir.model);
     return {
       ok: true,
@@ -201,7 +223,8 @@ async function attemptOnce(
     };
   }
 
-  const events = readStream(to, sseEvents(res.body), target.model);
+  const restored = restoreEvents(readStream(to, sseEvents(res.body), target.model), replyHooks, pluginContext);
+  const events = restored;
   const out = writeStream(from, events, ir.model, `${target.provider.id}-${Date.now().toString(36)}`);
   let usage: IrUsage = {};
   const bodyStream = readableFrom(async (controller) => {
@@ -220,6 +243,23 @@ async function attemptOnce(
       headers: { ...SSE_HEADERS, "x-magpie-provider": target.provider.id, "x-magpie-model": target.model },
     }),
   };
+}
+
+/** Puts back what a plugin masked, as the reply streams. */
+async function* restoreEvents(
+  events: AsyncGenerator<IrStreamEvent>,
+  hooks: PluginHooks[],
+  ctx: PluginContext,
+): AsyncGenerator<IrStreamEvent> {
+  if (hooks.length === 0 || ctx.masks.size === 0) {
+    yield* events;
+    return;
+  }
+  for await (const event of events) {
+    if (event.type === "text") yield { ...event, text: runAfterReply(hooks, event.text, ctx) };
+    else if (event.type === "reasoning") yield { ...event, text: runAfterReply(hooks, event.text, ctx) };
+    else yield event;
+  }
 }
 
 /**

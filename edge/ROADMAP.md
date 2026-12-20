@@ -1,0 +1,96 @@
+# Roadmap: magpie on EdgeOne Makers
+
+The goal, in the owner's words: the whole backend rewritten in TypeScript so
+that magpie runs on EdgeOne's serverless, with the **official** web UI served
+as it is, magpie's environment variables and saved documents carried over, and
+the plugins adapted too. Nothing is deployed from this repository; CI is the
+build check.
+
+This file is the work list and the honest status of it. Numbers here are
+measured by tests, not estimated — `tests/coverage.test.ts` prints the UI
+coverage on every run.
+
+## Status
+
+| Phase | What it means | State |
+| --- | --- | --- |
+| P0 · Foundation | `cloud-functions/[[default]].ts`, `edgeone.json`, build script, CI (`check` × 2 Node versions, `Edgeone contract`) | **done** |
+| P1 · Gateway core | Four wire APIs both directions (whole and streaming), translation through one representation, same-protocol byte relay, provider presets, `provider/model` + `group/<id>` + bare ids, group failover, failure classification and rests, gateway keys with model limits, usage ledger | **done** |
+| P2 · Verification | 31 tests: translation (all four protocols), a real HTTP round trip with a fake vendor, entry wiring, key handling, settings round trip | **done** |
+| P3 · UI API parity | The official UI's scripts ask for **264** distinct `api(…)` paths. This deployment answers **6** (2.3%: `state`, `providers`, `providers/groups`, `models`, `settings`, `usage`, `plugins`, `keys`, `groups`, `status`) | **in progress** |
+| P4 · Settings and env migration | `settings.json` round-trips (unknown fields kept); `MAGPIE_KEYS`, `MAGPIE_PROVIDERS`, `MAGPIE_GROUPS`, `MAGPIE_ADMIN_TOKEN`, `MAGPIE_ALLOW_ANONYMOUS`, `MAGPIE_SETTINGS` | **partly** — see "not yet" below |
+| P5 · Plugins | In-process registry with the same extension points; `redact` (secrets and emails masked out and put back) and the routing/usage groups work; nine built-ins declare why they cannot run on a server | **partly** — the JS plugin host is not ported |
+| P6 · Vendor paths | Presets for 19 vendors over the four protocols | **partly** — no Vertex, Bedrock SigV4, mTLS, or subscription bridges |
+
+## What "P3 · UI API parity" actually takes
+
+The UI is `internal/gui/assets` — 213 scripts, `app.js` 23,777 lines — and it
+was written against a Go server that has a local machine under it. The 264
+paths split into four kinds, and they cost very different amounts:
+
+1. **The gateway's own pages** (~70): providers, provider keys, models, groups,
+   routing rules, keys, usage, status. These map onto state this deployment
+   keeps, and are the ones worth doing next.
+2. **Machine-only pages** (~110): agents, fields, drift, sessions, the library,
+   WSL twins, Keychain sign-ins, tray and window calls. A server has nothing to
+   answer these with. The right answer is the one the Go app already has for
+   gateway mode: hide the page and say why (`gatewayMode`/`gatewayWhy`), rather
+   than fake a reply.
+3. **Sign-in flows** (~30): OAuth/paste/device-code against vendors. Only an
+   API-key provider works without a browser callback; these need their own
+   design (a link the operator opens), not a straight port.
+4. **Plugins and appearance** (~50): plugin lists, plugin pages, wallpaper,
+   locale. `plugins` is answered; the rest is mostly settings.
+
+So the target is not 264/264 — it is *every path of kind 1 answered, and every
+path of kinds 2–4 either hidden by gateway mode or answered with the UI's own
+`code: "not_on_server"` shape*, which it renders as a message instead of
+failing to parse.
+
+## Next slices, in order
+
+| Slice | Routes | Why first |
+| --- | --- | --- |
+| S1 | `provider/key`, `provider/models`, `provider/test`, `providers/arrange` | The Providers page is the first thing a user opens |
+| S2 | `provider` (add/update/delete), `providers/import`, `presets` | Adding a provider from the UI rather than the environment |
+| S3 | `groups` write, `providers/groups`, group rules and picks | The Routing page |
+| S4 | `usage`, `usage/arrange`, `usage/requests` | The Usage page over the ledger |
+| S5 | `keys` write, `key/issue`, `key/revoke` | Gateway keys from the UI |
+| S6 | `settings/*` field-by-field (appearance, privacy, network) | Settings page, which most other pages read |
+| S7 | `plugins/*` (enable, options, pages) | The Plugins page over the in-process registry |
+
+Each slice lands with a test in `tests/ui.test.ts` pinning the field names the
+UI reads, and moves the number in `tests/coverage.test.ts`.
+
+## Not yet, and why (kept honest)
+
+- **The JS plugin host** (`internal/plugin`, moejs, `host.js`): a plugin there
+  runs in a long-lived process with its own state and its own timers. A Cloud
+  Function has neither. What is portable is the plugin *contract* — middleware,
+  a routing strategy, a tool — and that is what `cloud-functions/lib/plugins.ts`
+  serves. Third-party plugin packages would need a per-request sandbox
+  (`node:vm` in the Node runtime) or an Edge Function of their own.
+- **Subscription sign-ins** (ChatGPT, Claude, Copilot, Gemini): magpie reads
+  them from the machine it runs on (Keychain, `auth.json`, cookies) and pools
+  the accounts. A deployment has no such files, and a browser-callback flow has
+  nowhere to land. This is the single biggest behavioral difference from the
+  desktop app, and it is a design question, not a port.
+- **Vendor signers**: Vertex AI (service-account JWT), Bedrock (SigV4), mTLS
+  relays, Claude's Code Assist bridge. Each needs its own auth path; WebCrypto
+  can do the first two, and they are worth doing when someone needs them.
+- **Affinity and pricing**: a conversation pinned to one account, and the price
+  table behind Budget and the cost columns.
+- **Bodies over 6 MB**: the platform's limit. The gateway says 413 with the
+  size rather than truncating.
+
+## Constraints this work keeps
+
+1. The Go tree stays; this is a second implementation, and the Go build and its
+   tests keep passing (`go build ./...`, `go vet ./...` were run at the base
+   commit and on every push).
+2. The UI is the official one, copied from `internal/gui/assets` by the build —
+   never a rewrite, never a fork of the assets.
+3. Nothing is deployed; `edgeone.json` and the route file are what an EdgeOne
+   project at the repository root would build.
+4. A route that is not served answers `code: "not_on_server"`, never a 404 with
+   HTML or a fake success.
