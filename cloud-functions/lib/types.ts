@@ -1,0 +1,170 @@
+/**
+ * What magpie knows how to speak, on both sides of the proxy.
+ *
+ * `chat`      OpenAI Chat Completions        (`POST /v1/chat/completions`)
+ * `responses` OpenAI Responses               (`POST /v1/responses`)
+ * `anthropic` Anthropic Messages             (`POST /v1/messages`)
+ * `gemini`    Google generateContent         (`POST /v1beta/models/<m>:streamGenerateContent`)
+ *
+ * The Go gateway keeps the same four names (`internal/provider/provider.go`
+ * `Protocol`), and prefers them in this order when it has to translate.
+ */
+export type Protocol = "chat" | "responses" | "anthropic" | "gemini";
+
+export const PROTOCOLS: readonly Protocol[] = ["chat", "responses", "anthropic", "gemini"];
+
+/** How a provider's key travels in a request. */
+export type AuthStyle =
+  | "bearer" // Authorization: Bearer <key>
+  | "x-api-key" // x-api-key: <key> (Anthropic)
+  | "x-goog-api-key" // x-goog-api-key: <key> (Gemini)
+  | "none"; // a local server that takes no key
+
+/** One model a provider lists. */
+export interface ModelSpec {
+  id: string;
+  /** Display name; agents that show names use it. */
+  name?: string;
+  /** Which wire API the model is asked on; the provider's default otherwise. */
+  api?: Protocol;
+  /** Reasoning levels the model accepts, lowest first. */
+  efforts?: string[];
+  contextWindow?: number;
+}
+
+/** A configured vendor the gateway can reach. */
+export interface Provider {
+  id: string;
+  name: string;
+  /** Base URL per protocol, absolute, no trailing slash. */
+  base: Partial<Record<Protocol, string>>;
+  /** Protocol used when a model names none. */
+  api: Protocol;
+  key?: string;
+  auth?: AuthStyle;
+  /** Extra headers sent upstream, after the auth ones. */
+  headers?: Record<string, string>;
+  models: ModelSpec[];
+  enabled: boolean;
+  /** Rest until this epoch-ms when the whole provider answered "out of credit". */
+  restingUntil?: number;
+}
+
+/** A routing group: several provider/model pairs an agent picks as one. */
+export interface Group {
+  id: string;
+  name?: string;
+  members: string[]; // "provider/model", or "group/<id>"
+  /** How members are ordered per request. */
+  routing: RoutingMode;
+  /** How long a conversation stays on the member that answered it. */
+  stays: "auto" | "session" | "turn" | "off";
+}
+
+export type RoutingMode =
+  | "order"
+  | "rotate"
+  | "usage"
+  | "weight"
+  | "smart"
+  | "cheap"
+  | "fast";
+
+export const ROUTING_MODES: readonly RoutingMode[] = [
+  "order",
+  "rotate",
+  "usage",
+  "weight",
+  "smart",
+  "cheap",
+  "fast",
+];
+
+/** A gateway key an agent presents, mirroring magpie's `magpie-<agent>` tokens. */
+export interface GatewayKey {
+  id: string;
+  /** The token itself, as the agent sends it. */
+  token: string;
+  name?: string;
+  enabled: boolean;
+  /** Agent id the key names ("claude", "codex", …), for tracing and rules. */
+  agent?: string;
+  /** Model refs this key may use; empty means every model. */
+  models?: string[];
+  /** Requests per minute; 0 means unlimited. */
+  maxRpm?: number;
+  /** Total requests allowed; 0 means unlimited. */
+  maxRequests?: number;
+  used?: number;
+  createdAt?: number;
+}
+
+/** Which provider a rest belongs to and why, mirrored from `routing.go`. */
+export type FailureKind =
+  | "rate_limit"
+  | "quota"
+  | "credit"
+  | "forbidden"
+  | "overload"
+  | "auth"
+  | "model_not_found"
+  | "bad_request"
+  | "server_error"
+  | "network"
+  | "timeout";
+
+export interface Rest {
+  key: string; // "provider:keyId"
+  until: number; // epoch ms
+  kind: FailureKind;
+  why: string;
+}
+
+/** One attempt of one request: what the Routing page shows. */
+export interface Attempt {
+  provider: string;
+  model: string;
+  status: number;
+  error?: string;
+  millis: number;
+  keyId?: string;
+}
+
+/** The usage ledger's row. */
+export interface UsageRecord {
+  id: string;
+  at: number;
+  agent: string;
+  provider: string;
+  model: string;
+  status: number;
+  millis: number;
+  inTokens: number;
+  outTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  keyId?: string;
+  attempts: Attempt[];
+}
+
+/** Everything the function needs from the platform. */
+export interface Env {
+  /** Gateway keys an agent may present; a comma-separated list in `MAGPIE_KEYS`. */
+  readonly vars: Record<string, string | undefined>;
+  /** Blob store for providers, groups, keys and usage, plus per-key state. */
+  readonly store: Store;
+  /** `fetch` to the vendors, injectable for tests. */
+  readonly upstream: typeof fetch;
+  readonly now: () => number;
+}
+
+/** JSON-document storage: providers.json, groups.json, keys.json and the ledger. */
+export interface Store {
+  get(name: string): Promise<unknown | undefined>;
+  put(name: string, value: unknown): Promise<void>;
+  /** Append-only rows, newest last. */
+  append(name: string, rows: unknown[]): Promise<void>;
+  /** The newest `limit` rows, newest first. */
+  tail(name: string, limit: number): Promise<unknown[]>;
+}

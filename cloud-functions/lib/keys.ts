@@ -1,0 +1,142 @@
+/**
+ * Who is calling, and with what.
+ *
+ * magpie gives every agent a token — `magpie` on its own, `magpie-<agent>`
+ * for one agent (`TokenFor`) — and on a serverless deployment the gateway is
+ * on the public internet, so a key is required unless the operator says
+ * otherwise. Keys come from `MAGPIE_KEYS` (`token`, `token:name:agent`, …)
+ * or from `keys.json` in the store, and `MAGPIE_ALLOW_ANONYMOUS=1` lets the
+ * bare token through for a gateway the operator keeps private.
+ */
+import type { GatewayKey } from "./types.js";
+
+export interface Caller {
+  token: string;
+  agent: string;
+  key?: GatewayKey;
+  /** True when no key list is configured and the deployment allows anonymous calls. */
+  anonymous: boolean;
+}
+
+export interface KeyCheck {
+  ok: boolean;
+  status?: number;
+  message?: string;
+  caller?: Caller;
+}
+
+const PLAIN_TOKEN = "magpie";
+
+export function tokenOf(req: Request): string {
+  const auth = req.headers.get("authorization") ?? "";
+  const bearer = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim();
+  if (bearer) return bearer;
+  const xApiKey = req.headers.get("x-api-key")?.trim();
+  if (xApiKey) return xApiKey;
+  const goog = req.headers.get("x-goog-api-key")?.trim();
+  if (goog) return goog;
+  const url = new URL(req.url);
+  const query = url.searchParams.get("key");
+  if (query) return query.trim();
+  return "";
+}
+
+/** `magpie-claude` is Claude Code's; the bare token names whoever its User-Agent does. */
+export function agentOf(token: string, req: Request): string {
+  if (token.startsWith(`${PLAIN_TOKEN}-`)) {
+    const rest = token.slice(PLAIN_TOKEN.length + 1);
+    // "magpie-3f2a…" is a random key, not an agent: ids are letters and dashes.
+    return /^[a-z][a-z0-9-]*$/i.test(rest) ? rest : "";
+  }
+  const ua = (req.headers.get("user-agent") ?? "").toLowerCase();
+  if (ua.includes("claude")) return "claude";
+  if (ua.includes("codex")) return "codex";
+  if (ua.includes("gemini")) return "gemini";
+  if (ua.includes("cursor")) return "cursor";
+  if (ua.includes("opencode")) return "opencode";
+  return "";
+}
+
+export function keysFromEnv(raw: string | undefined): GatewayKey[] {
+  if (!raw) return [];
+  const keys: GatewayKey[] = [];
+  for (const entry of raw.split(",")) {
+    const [token, name, agent] = entry.split(":").map((part) => part.trim());
+    if (!token) continue;
+    keys.push({
+      id: name || token.slice(0, 12),
+      token,
+      name,
+      agent,
+      enabled: true,
+    });
+  }
+  return keys;
+}
+
+export function storedKeys(value: unknown): GatewayKey[] {
+  if (!Array.isArray(value)) return [];
+  const keys: GatewayKey[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") continue;
+    const key = raw as Partial<GatewayKey>;
+    if (typeof key.token !== "string" || key.token.length === 0) continue;
+    keys.push({
+      id: key.id ?? key.token.slice(0, 12),
+      token: key.token,
+      name: key.name,
+      agent: key.agent,
+      enabled: key.enabled !== false,
+      models: Array.isArray(key.models) ? key.models : undefined,
+      maxRpm: typeof key.maxRpm === "number" ? key.maxRpm : undefined,
+      maxRequests: typeof key.maxRequests === "number" ? key.maxRequests : undefined,
+      used: typeof key.used === "number" ? key.used : 0,
+      createdAt: key.createdAt,
+    });
+  }
+  return keys;
+}
+
+export function checkKey(req: Request, keys: GatewayKey[], options: { allowAnonymous: boolean }): KeyCheck {
+  const token = tokenOf(req);
+  const agent = agentOf(token, req);
+
+  if (keys.length === 0) {
+    if (!options.allowAnonymous) {
+      return {
+        ok: false,
+        status: 401,
+        message:
+          "no gateway key is configured: set MAGPIE_KEYS=magpie in the project's environment variables, or MAGPIE_ALLOW_ANONYMOUS=1 to serve anyone who reaches this deployment",
+      };
+    }
+    if (token.length === 0) {
+      return { ok: false, status: 401, message: "no key: send it as `Authorization: Bearer <key>`" };
+    }
+    return { ok: true, caller: { token, agent, anonymous: true } };
+  }
+
+  if (token.length === 0) {
+    return { ok: false, status: 401, message: "no key: send it as `Authorization: Bearer <key>`" };
+  }
+  const match = keys.find((key) => key.token === token);
+  if (!match) return { ok: false, status: 401, message: "that key is not one this gateway knows" };
+  if (!match.enabled) return { ok: false, status: 403, message: "that key is switched off" };
+  if (match.maxRequests && (match.used ?? 0) >= match.maxRequests) {
+    return { ok: false, status: 429, message: `that key has used its ${match.maxRequests} requests` };
+  }
+  return { ok: true, caller: { token, agent: agent || match.agent || "", key: match, anonymous: false } };
+}
+
+/** Whether a key may ask for a model ref; an empty list means every model. */
+export function keyAllows(caller: Caller, ref: string): boolean {
+  const models = caller.key?.models;
+  if (!models || models.length === 0) return true;
+  if (models.includes(ref)) return true;
+  const model = ref.includes("/") ? ref.slice(ref.indexOf("/") + 1) : ref;
+  return models.some((pattern) => {
+    if (pattern === ref || pattern === model) return true;
+    if (pattern.endsWith("*")) return ref.startsWith(pattern.slice(0, -1)) || model.startsWith(pattern.slice(0, -1));
+    return false;
+  });
+}
