@@ -156,6 +156,52 @@ export ANTHROPIC_API_KEY=<a MAGPIE_KEYS token>
 claude
 ```
 
+## The marketplace's plugins
+
+magpie's Plugins page lists a community OpenCode plugin per retired
+subscription — `@magpie-community/opencode-<vendor>-auth` — and runs each in
+its JS host, reading that vendor's sign-in from the machine. A function has no
+such host and no such files, so **each of those plugins is ported here as a
+built-in vendor adapter** (`cloud-functions/lib/vendors/`), and the sign-in is
+*imported* instead of read: a token, key or cookie copied from the machine
+where the vendor's CLI is signed in — which is what magpie's own
+`accounts import` does.
+
+| Vendor | id | Package | Speaks | Imported as |
+| --- | --- | --- | --- | --- |
+| Grok (SuperGrok) | `grok` | opencode-grok-auth | Chat | the CLI's access token |
+| Cursor | `cursor` | opencode-cursor-auth | Chat | Cursor's access token |
+| Command Code | `commandcode-plan` | opencode-commandcode-auth | Chat | an API key |
+| Devin | `devin` | opencode-devin-auth | Chat | a CLI token |
+| Factory | `factory` | opencode-factory-auth | Anthropic | its CLI sign-in |
+| Kiro | `kiro` | opencode-kiro-auth | Chat | `~/.kiro/kiro-auth-token.json` |
+| Xiaomi MiMo | `mimo-app` | opencode-mimo-auth | Chat | a browser cookie |
+| Qoder | `qoder` | opencode-qoder-auth | Chat | its CLI sign-in |
+| Qoder CN | `qoder-cn` | opencode-qoder-auth | Chat | its CLI sign-in |
+| WorkBuddy | `workbuddy` | opencode-workbuddy-auth | Chat | a key from its profile page |
+| ZCode | `zcode` | opencode-zcode-auth | Anthropic | a z.ai key |
+| Zed | `zed` | opencode-zed-auth | Chat | its agent host's token |
+| Antigravity | `antigravity` | opencode-antigravity-auth | Gemini | **withdrawn** — the package left npm and Google bans new account use |
+
+Each adapter carries what the package encodes and a function can keep: the
+vendor's base URL, the headers its own client must send (Grok's
+`x-grok-client-*`, Cursor's `x-cursor-client-*`, Command Code's
+`x-cli-*`, Kiro's `x-amzn-kiro-*`, …) and its model list. What it cannot keep
+is the part that needed a machine — spawning the vendor's CLI, reading its
+config directory, a browser callback — so that becomes the import.
+
+```sh
+# one account, imported where its CLI is signed in
+curl -sX POST https://<project>.edgeone.app/api/accounts/import   -H "authorization: Bearer $MAGPIE_ADMIN_TOKEN" -H 'content-type: application/json'   -d '{"vendor":"grok","key":"<the token from ~/.grok/auth.json>","label":"work"}'
+```
+
+`GET /api/accounts` lists them masked, `DELETE /api/accounts/{vendor}/{id}`
+removes one, and each becomes a provider the gateway routes to (`grok/grok-4.7`,
+`factory/claude-opus-4-8`, …) with the vendor's headers on every request. A
+token that expires is re-imported: the refresh each package does for itself
+(`refresh_token` flows against the vendor's own token endpoint) is not ported
+yet, and is listed as such in `edge/ROADMAP.md`.
+
 ## Where the pieces live
 
 | File | Job |
@@ -172,6 +218,8 @@ claude
 | `lib/store.ts` | Blob and in-memory stores |
 | `lib/usage.ts` | The ledger |
 | `lib/http.ts` | JSON, SSE reading and writing |
+| `lib/vendors/specs.ts` | The marketplace's vendor plugins, ported: base, headers, models, what to import |
+| `lib/vendors/accounts.ts` | Imported accounts, their provider, and the masked listing |
 
 The Go gateway's design references (`docs/subsystems/`) still describe the
 behavior this must match; where this port differs, the difference is a row in

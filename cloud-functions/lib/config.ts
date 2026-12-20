@@ -11,6 +11,7 @@
  *    (`id=member1,member2`), `MAGPIE_KEYS` (`token`, `token:name:agent`).
  */
 import { keysFromEnv, storedKeys } from "./keys.js";
+import { listAccounts, providersOfAccounts } from "./vendors/accounts.js";
 import { presetByID, providerFromPreset } from "./presets.js";
 import type { Env, GatewayKey, Group, Provider, RoutingMode } from "./types.js";
 
@@ -40,7 +41,14 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
   // The environment is the floor and the store is the ceiling: a provider the
   // user saved from the UI must survive the next load, even when the same id
   // came from MAGPIE_PROVIDERS.
-  const providers = mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersFromStore(doc(storedProviders)));
+  // A vendor account the operator imported (the marketplace plugins' port)
+  // is a provider of its own, and wins over a preset with the same id: the
+  // account is the sign-in the built-in would have read from a machine.
+  const accounts = await listAccounts(env.store);
+  const providers = mergeProviders(
+    mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersFromStore(doc(storedProviders))),
+    providersOfAccounts(accounts),
+  );
   const groups = mergeGroups(groupsFromEnv(env.vars["MAGPIE_GROUPS"]), groupsFromStore(doc(storedGroups)));
   const keys = [...keysFromEnv(env.vars["MAGPIE_KEYS"]), ...storedKeys(doc(storedKeysDoc))];
   return { providers, groups, keys, unknown };

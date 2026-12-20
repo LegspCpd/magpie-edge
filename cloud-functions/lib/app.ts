@@ -15,6 +15,7 @@ import { checkKey, type Caller } from "./keys.js";
 import { recentRows, summarise } from "./usage.js";
 import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
 import { BUILTINS, pluginState } from "./plugins.js";
+import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugins } from "./vendors/accounts.js";
 import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -156,16 +157,39 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (req.method === "GET" && path === "/api/plugins") {
     const settings = await loadSettings(env);
+    // The built-ins of the gateway, then the marketplace's vendor plugins,
+    // which this deployment serves as built-in adapters over imported sign-ins.
     return json({
-      plugins: BUILTINS.map((plugin) => ({
-        id: plugin.id,
-        name: plugin.name,
-        kind: plugin.kind,
-        summary: plugin.summary,
-        builtin: true,
-        ...pluginState([plugin], settings)[plugin.id],
-      })),
+      plugins: [
+        ...BUILTINS.map((plugin) => ({
+          id: plugin.id,
+          name: plugin.name,
+          kind: plugin.kind,
+          summary: plugin.summary,
+          builtin: true,
+          ...pluginState([plugin], settings)[plugin.id],
+        })),
+        ...vendorPlugins().map((vendor) => ({ ...vendor, builtin: true })),
+      ],
     });
+  }
+  if (req.method === "GET" && path === "/api/accounts") {
+    const accounts = await listAccounts(env.store);
+    return json({ accounts: accounts.map(maskedAccount), vendors: vendorPlugins() });
+  }
+  if (req.method === "POST" && path === "/api/accounts/import") {
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may import an account" }, 403);
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: { message: body.message } }, body.status);
+    const result = await importAccount(env.store, body.value as import("./vendors/accounts.js").ImportInput, env.now());
+    if (!result.ok) return json({ error: result.error }, result.status ?? 400);
+    return json({ account: maskedAccount(result.account!) });
+  }
+  const accountDelete = /^\/api\/accounts\/([^/]+)\/([^/]+)$/.exec(path);
+  if (req.method === "DELETE" && accountDelete) {
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may delete an account" }, 403);
+    const removed = await deleteAccount(env.store, decodeURIComponent(accountDelete[1]), decodeURIComponent(accountDelete[2]));
+    return removed ? json({ ok: true }) : json({ error: "no such account" }, 404);
   }
   if (req.method === "GET" && path === "/api/groups") {
     return json({ groups: catalog.groups });

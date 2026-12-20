@@ -19,7 +19,7 @@ coverage on every run.
 | P2 · Verification | 31 tests: translation (all four protocols), a real HTTP round trip with a fake vendor, entry wiring, key handling, settings round trip | **done** |
 | P3 · UI API parity | The official UI's scripts ask for **264** distinct `api(…)` paths. This deployment answers **12** (4.5%: `state`, `providers`, `providers/groups`, `provider`, `provider/models`, `provider/key`, `providers/arrange`, `models`, `settings`, `usage`, `plugins`, `keys`, `groups`, `groups/template`, `groups/patterns`, `groups/save`, `provider/save`, `provider/delete`, `provider/test`, `status`) | **in progress** |
 | P4 · Settings and env migration | `settings.json` round-trips (unknown fields kept); `MAGPIE_KEYS`, `MAGPIE_PROVIDERS`, `MAGPIE_GROUPS`, `MAGPIE_ADMIN_TOKEN`, `MAGPIE_ALLOW_ANONYMOUS`, `MAGPIE_SETTINGS` | **partly** — see "not yet" below |
-| P5 · Plugins | In-process registry with the same extension points; `redact` (secrets and emails masked out and put back) and the routing/usage groups work; nine built-ins declare why they cannot run on a server | **partly** — the JS plugin host is not ported |
+| P5 · Plugins | In-process registry with the same extension points; `redact` works; the marketplace's **13 vendor plugins are ported as built-in adapters** over imported sign-ins (`lib/vendors/`), with their base URLs, client headers and model lists | **partly** — token refresh per vendor and the JS plugin host are not ported |
 | P6 · Vendor paths | Presets for 19 vendors over the four protocols | **partly** — no Vertex, Bedrock SigV4, mTLS, or subscription bridges |
 
 ## What "P3 · UI API parity" actually takes
@@ -58,6 +58,7 @@ failing to parse.
 | S5 | `keys` write, `key/issue`, `key/revoke` | Gateway keys from the UI |
 | S6 | `settings/*` field-by-field (appearance, privacy, network) | Settings page, which most other pages read |
 | S7 | `plugins/*` (enable, options, pages) | The Plugins page over the in-process registry |
+| S8 | `accounts/*` (list, import, device flows) | The imported sign-ins the vendor adapters serve; a device-code flow works without a callback and is worth adding per vendor |
 
 Each slice lands with a test in `tests/ui.test.ts` pinning the field names the
 UI reads, and moves the number in `tests/coverage.test.ts`.
