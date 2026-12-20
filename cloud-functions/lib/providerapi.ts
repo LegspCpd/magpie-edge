@@ -76,7 +76,9 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
     api: (typeof input.api === "string" ? input.api : shaped.api) as Provider["api"],
     key: typeof input.key === "string" && input.key.length > 0 ? input.key : shaped.key,
     auth: (typeof input.auth === "string" ? input.auth : shaped.auth) as Provider["auth"],
-    headers: mergeHeaders(shaped.headers, input.headers, input.removeHeaders),
+    // A save from a caller that can see the values is a full one (see
+    // mergeHeaders); anything else merges into what is stored.
+    headers: mergeHeaders(shaped.headers, input.headers, input.removeHeaders, typeof input.headersFull === "boolean" ? input.headersFull : false),
     models,
     enabled: input.enabled !== false,
   };
@@ -86,7 +88,7 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
   await env.store.put("providers.json", saved);
   // The page assigns the answer to its list and draws it, so a write answers
   // with the list itself (`providers.providers` in app.js).
-  return json({ providers: saved.map(providerCard) });
+  return json({ providers: saved.map((provider) => providerCard(provider, isAdmin)) });
 }
 
 async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean): Promise<Response> {
@@ -94,38 +96,45 @@ async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean
   if (!id) return json({ error: "no provider named" }, 400);
   const next = pool.providers.filter((provider) => provider.id !== id);
   await env.store.put("providers.json", next);
-  return json({ providers: next.map(providerCard) });
+  return json({ providers: next.map((provider) => providerCard(provider, isAdmin)) });
 }
 
 /**
  * The headers a save leaves behind.
  *
- * The card carries every header's real value except a credential-bearing
- * one, whose value is never sent to a page; the editor draws those rows and
- * sends back the ones it kept, so the incoming map is authoritative for the
- * names it carries (a row deleted in the editor is a header deleted here).
- * A credential-bearing header is kept unless `removeHeaders` names it — the
- * page cannot see its value, so it cannot have edited it.
+ * Two kinds of caller send this field, and they mean different things:
+ *
+ * - an editor that could see the values (an admin's page) sends every row it
+ *   kept, so a name it does not carry was deleted there — `full` says so;
+ * - a partial write (`{id, key}` from a script, or a page that cannot see the
+ *   values) carries only what it means to change, so a name it does not carry
+ *   keeps what is stored.
+ *
+ * A blank value never clears a header (a card that could not show the value
+ * sends one), and `removeHeaders` always does.
  */
 export function mergeHeaders(
   stored: Record<string, string> | undefined,
   incoming: unknown,
   remove: unknown,
+  full = false,
 ): Record<string, string> | undefined {
-  const kept: Record<string, string> = {};
+  const kept: Record<string, string> = { ...(stored ?? {}) };
   const given = new Set<string>();
   if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
     for (const [name, value] of Object.entries(incoming as Record<string, unknown>)) {
       if (typeof value !== "string") continue;
       given.add(name);
       if (value.length > 0) kept[name] = value;
-      else if (stored?.[name]) kept[name] = stored[name];
+      else if (!stored?.[name]) delete kept[name];
     }
   }
-  for (const [name, value] of Object.entries(stored ?? {})) {
-    if (given.has(name)) continue;
-    if (!isCredentialHeader(name)) continue;
-    kept[name] = value;
+  if (full) {
+    for (const name of Object.keys(kept)) {
+      if (given.has(name)) continue;
+      if (isCredentialHeader(name)) continue;
+      delete kept[name];
+    }
   }
   if (Array.isArray(remove)) {
     for (const name of remove) if (typeof name === "string") delete kept[name];
@@ -135,7 +144,7 @@ export function mergeHeaders(
 
 /** A header whose value is a credential: never drawn in a page. */
 export function isCredentialHeader(name: string): boolean {
-  return /authorization|api-key|apikey|cookie|token|secret|signature/i.test(name);
+  return /authorization|cookie|token|secret|signature|key/i.test(name);
 }
 
 /**

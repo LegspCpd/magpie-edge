@@ -19,6 +19,7 @@ import type { IrStreamEvent } from "../cloud-functions/lib/ir.js";
 import type { Provider } from "../cloud-functions/lib/types.js";
 
 const KEY = "magpie-test";
+const ADMIN = "admin-token";
 
 function provider(id: string, base: string, models: string[]): Provider {
   return { id, name: id, base: { chat: base }, api: "chat", key: `sk-${id}`, models: models.map((model) => ({ id: model })), enabled: true };
@@ -254,7 +255,7 @@ function fromArray(events: IrStreamEvent[]): AsyncIterable<IrStreamEvent> {
 }
 
 describe("the second review's findings", () => {
-  it("keeps a credential header the page cannot see, and lets the rest be edited", async () => {
+  it("shows header values to an admin only, and keeps a credential either way", async () => {
     const store = new MemoryStore();
     await store.put("providers.json", [
       {
@@ -265,39 +266,78 @@ describe("the second review's findings", () => {
         key: "tok",
         models: [{ id: "grok-4.7" }],
         enabled: true,
-        headers: { "x-grok-client-identifier": "grok-shell", "authorization-extra": "keep-me" },
+        headers: { "x-grok-client-identifier": "grok-shell", "Ocp-Apim-Subscription-Key": "upstream-secret" },
       },
     ]);
 
-    // The card carries an ordinary header's value and no credential's value.
-    const listed = await handle({
-      request: new Request("https://gw.example/api/providers", { headers: { authorization: `Bearer ${KEY}` } }),
-      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY },
-      store,
-    });
-    const card = ((await listed.json()) as Record<string, any>).providers[0];
-    expect(card.headers["x-grok-client-identifier"]).toBe("grok-shell");
-    expect(card.headers["authorization-extra"]).toBe("");
+    const cardOf = async (token: string): Promise<Record<string, any>> => {
+      const res = await handle({
+        request: new Request("https://gw.example/api/providers", { headers: { authorization: `Bearer ${token}` } }),
+        env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+        store,
+      });
+      return ((await res.json()) as Record<string, any>).providers[0];
+    };
 
-    // The editor deleted the ordinary header and kept the credential row.
+    // A gateway key sees the names, never a value.
+    const plain = await cardOf(KEY);
+    expect(plain.headers["x-grok-client-identifier"]).toBe("");
+    expect(plain.headers["Ocp-Apim-Subscription-Key"]).toBe("");
+
+    // An admin sees an ordinary header's value (the editor draws it), and
+    // still not one whose name says it is a key.
+    const admin = await cardOf(ADMIN);
+    expect(admin.headers["x-grok-client-identifier"]).toBe("grok-shell");
+    expect(admin.headers["Ocp-Apim-Subscription-Key"]).toBe("");
+
+    // A full save from the editor dropped the row it deleted, and kept the
+    // key it could not see.
     const res = await handle({
       request: new Request("https://gw.example/api/provider/save", {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
-        body: JSON.stringify({ id: "grok", name: "Grok", headers: { "authorization-extra": "" } }),
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id: "grok", name: "Grok", headers: {}, headersFull: true }),
       }),
-      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY },
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
       store,
     });
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, any>;
-    // The page assigns this to its list and draws it, so it holds the cards.
     expect(Array.isArray(body.providers)).toBe(true);
     expect(body.providers[0].key?.set).toBe(true);
 
     const saved = (await store.get("providers.json")) as Record<string, any>[];
     expect(saved[0].headers["x-grok-client-identifier"]).toBeUndefined();
-    expect(saved[0].headers["authorization-extra"]).toBe("keep-me");
+    expect(saved[0].headers["Ocp-Apim-Subscription-Key"]).toBe("upstream-secret");
+  });
+
+  it("keeps every stored header when a partial save omits the field", async () => {
+    const store = new MemoryStore();
+    await store.put("providers.json", [
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        base: { chat: "https://api.deepseek.com/v1" },
+        api: "chat",
+        key: "sk-old",
+        models: [{ id: "deepseek-v4-pro" }],
+        enabled: true,
+        headers: { "x-tenant": "t1" },
+      },
+    ]);
+    const res = await handle({
+      request: new Request("https://gw.example/api/provider/save", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id: "deepseek", key: "sk-new" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(res.status).toBe(200);
+    const saved = (await store.get("providers.json")) as Record<string, any>[];
+    expect(saved[0].key).toBe("sk-new");
+    expect(saved[0].headers["x-tenant"]).toBe("t1");
   });
 
   it("puts back a masked value inside reasoning, not only text", async () => {

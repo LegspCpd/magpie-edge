@@ -84,8 +84,8 @@ export async function settingsWrite(req: Request, env: { store: Store }): Promis
 }
 
 /** `GET /api/providers` — the Providers page's cards, keys masked. */
-export async function providersRoute(catalog: Catalog, url: URL): Promise<Response> {
-  const providers = catalog.providers.map((provider) => providerCard(provider));
+export async function providersRoute(catalog: Catalog, url: URL, options: { revealHeaders?: boolean } = {}): Promise<Response> {
+  const providers = catalog.providers.map((provider) => providerCard(provider, options.revealHeaders === true));
   return json({
     providers,
     presets: PRESETS.map((preset) => ({
@@ -104,8 +104,16 @@ export async function providersRoute(catalog: Catalog, url: URL): Promise<Respon
   });
 }
 
-/** One provider as the page draws it (`providerJSON` in `internal/gui/providers.go`). */
-export function providerCard(provider: Provider): Record<string, unknown> {
+/**
+ * One provider as the page draws it (`providerJSON` in `internal/gui/providers.go`).
+ *
+ * `revealHeaders` is the caller's right to see an extra header's value: an
+ * admin who owns them, for the editor that has to show and delete a row.
+ * Anyone else gets the names alone — a header can carry a credential under a
+ * name no pattern would guess (`Ocp-Apim-Subscription-Key`), so the default
+ * is to hide, not to guess.
+ */
+export function providerCard(provider: Provider, revealHeaders = false): Record<string, unknown> {
   const chat = provider.base.chat ?? "";
   return {
     id: provider.id,
@@ -133,7 +141,7 @@ export function providerCard(provider: Provider): Record<string, unknown> {
     // An extra header can be a credential (an Authorization the operator
     // saved), so the card lists the names it sets and never their values, and
     // a credential-bearing name is left out entirely.
-    headers: headerNames(provider.headers ?? {}),
+    headers: headerNames(provider.headers ?? {}, revealHeaders),
     searches: false,
     pinUpstream: false,
     unredacted: false,
@@ -147,20 +155,20 @@ export function providerCard(provider: Provider): Record<string, unknown> {
 }
 
 /**
- * The headers a card shows: an ordinary one with its value, so the editor can
- * edit or delete it; a credential-bearing one as a row with no value, which
- * the save keeps unless the caller names it in `removeHeaders`.
+ * The headers a card shows: every name, and a value only for an admin. A
+ * credential-bearing name never carries its value, whatever the caller's
+ * right, because the reveal path for it is `/api/provider/key`.
  */
-export function headerNames(headers: Record<string, string>): Record<string, string> {
+export function headerNames(headers: Record<string, string>, reveal: boolean): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(headers)) {
-    out[name] = isCredentialName(name) ? "" : value;
+    out[name] = reveal && !isCredentialName(name) ? value : "";
   }
   return out;
 }
 
-function isCredentialName(name: string): boolean {
-  return /authorization|api-key|apikey|cookie|token|secret|signature/i.test(name);
+export function isCredentialName(name: string): boolean {
+  return /authorization|cookie|token|secret|signature|key/i.test(name);
 }
 
 function hostOf(provider: Provider): string {

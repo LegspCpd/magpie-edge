@@ -351,12 +351,17 @@ export async function* restoreEvents(
       continue;
     }
     if (event.type !== "text" && event.type !== "reasoning") {
-      // A held tail goes out before anything else does: a finish or a tool
-      // block must not be written while text of this turn is still buffered.
-      for (const field of ["text", "reasoning"] as const) {
-        if (!held[field]) continue;
-        yield { type: field, text: runAfterReply(hooks, held[field], ctx) } as IrStreamEvent;
-        held[field] = "";
+      // A usage or ping event can arrive in the middle of a placeholder (a
+      // Chat upstream that counts per chunk): it passes without flushing.
+      // Anything that ends the turn or starts another block flushes first, so
+      // no text is written past the finish or into the next block.
+      const boundary = event.type !== "usage" && event.type !== "ping" && event.type !== "start";
+      if (boundary) {
+        for (const field of ["text", "reasoning"] as const) {
+          if (!held[field]) continue;
+          yield { type: field, text: runAfterReply(hooks, held[field], ctx) } as IrStreamEvent;
+          held[field] = "";
+        }
       }
       yield event;
       continue;
