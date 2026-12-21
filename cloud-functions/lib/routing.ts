@@ -8,6 +8,7 @@
  * doesn't outlive the request.
  */
 import type { FailureKind, Rest, RoutingMode, Store } from "./types.js";
+import { keyID } from "./keys.js";
 import type { Target } from "./model.js";
 
 const RESTS_DOC = "routing/rests.json";
@@ -19,19 +20,15 @@ export interface Rests {
 }
 
 export function restKey(target: Target): string {
-  const keyId = target.provider.key ? shortHash(target.provider.key) : "nokey";
-  return `${target.provider.id}:${keyId}`;
+  // The same identity the gateway rests a key under: a hash of its value, so
+  // `order()` and the attempt loop agree about which key is resting.
+  return `${target.provider.id}:${keyIdOf(target.provider.key ?? "")}`;
 }
 
-/** A key's identity in the rest state without keeping the key itself. */
-function shortHash(value: string): string {
-  // FNV-1a over 32 bits: enough to tell two keys apart in a rest record.
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
+/** The same id a key has in `keys.ts` and in the attempt loop. */
+function keyIdOf(value: string): string {
+  if (!value) return "nokey";
+  return keyID(value);
 }
 
 export async function loadRests(store: Store, now: number): Promise<Rests> {
@@ -84,9 +81,18 @@ export function order(
   rests: Rests,
   options: { cursor?: number; costOf?: (target: Target) => number } = {},
 ): Target[] {
+  // A target is free when any of its keys is: the gateway rotates over them,
+  // and a rested key is tried after the free ones.
   const free = (target: Target): boolean => {
-    const rest = rests.until.get(restKey(target)) ?? rests.until.get(target.provider.id);
-    return !rest || rest.until <= Date.now();
+    const providerLevel = rests.until.get(target.provider.id);
+    if (providerLevel && providerLevel.until > Date.now()) return false;
+    const keys = target.provider.keys && target.provider.keys.length > 0
+      ? target.provider.keys.map((key) => key.key)
+      : [target.provider.key ?? ""];
+    return keys.some((key) => {
+      const rest = rests.until.get(`${target.provider.id}:${keyIdOf(key)}`);
+      return !rest || rest.until <= Date.now();
+    });
   };
   const usable = targets.filter(free);
   const resting = targets.filter((target) => !free(target));

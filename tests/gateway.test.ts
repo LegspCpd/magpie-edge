@@ -209,3 +209,41 @@ describe("a rested candidate", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("a group whose first member is resting", () => {
+  it("asks the other member first, and keeps the resting one last", async () => {
+    const store = new MemoryStore();
+    const calls: string[] = [];
+    const upstream = (async (input: string | URL | Request) => {
+      const url = String(input);
+      calls.push(url.includes("deepseek") ? "deepseek" : "moonshot");
+      if (url.includes("deepseek")) {
+        return new Response(JSON.stringify({ error: { message: "rate limited" } }), { status: 429, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const ask = () =>
+      handle({
+        request: new Request("https://gw.example/v1/chat/completions", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+          body: JSON.stringify({ model: "group/failover", messages: [{ role: "user", content: "hi" }] }),
+        }),
+        env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a,moonshot=sk-b", MAGPIE_GROUPS: "failover=deepseek/deepseek-v4-pro,moonshot/kimi-k2.5" },
+        store,
+        upstream,
+      });
+
+    expect((await ask()).status).toBe(200);
+    expect(calls).toEqual(["deepseek", "moonshot"]);
+
+    // The second request knows deepseek's only key is resting: moonshot first.
+    calls.length = 0;
+    expect((await ask()).status).toBe(200);
+    expect(calls).toEqual(["moonshot"]);
+  });
+});
