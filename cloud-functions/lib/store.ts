@@ -12,6 +12,7 @@ import type { Store } from "./types.js";
 export interface BlobLike {
   get(key: string): Promise<BlobGetResult>;
   set(key: string, value: string | Uint8Array | ArrayBuffer): Promise<void>;
+  list?(options?: { prefix?: string; consistency?: string }): Promise<{ blobs?: { key?: string; name?: string }[] }>;
 }
 
 /** What `@edgeone/pages-blob` hands back; both shapes are read. */
@@ -63,6 +64,13 @@ export class BlobStore implements Store {
     return current.slice(-limit).reverse();
   }
 
+  async list(prefix: string): Promise<string[]> {
+    if (!this.blob.list) return [];
+    const answer = await this.blob.list({ prefix, consistency: "strong" });
+    const blobs = answer?.blobs ?? [];
+    return blobs.map((blob) => blob.key ?? blob.name ?? "").filter((key) => key.length > 0);
+  }
+
   private async rows(name: string): Promise<unknown[]> {
     try {
       const value = await this.get(name);
@@ -97,5 +105,9 @@ export class MemoryStore implements Store {
     const current = this.docs.get(name);
     const list = Array.isArray(current) ? current : [];
     return list.slice(-limit).reverse();
+  }
+
+  async list(prefix: string): Promise<string[]> {
+    return [...this.docs.keys()].filter((key) => key.startsWith(prefix)).sort();
   }
 }

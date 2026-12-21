@@ -9,9 +9,7 @@
  */
 import type { Env, UsageRecord } from "./types.ts";
 
-const INDEX = "usage/index.json";
 const ROW = "usage/row/";
-const INDEX_CAP = 500;
 
 export interface UsageSummary {
   requests: number;
@@ -23,32 +21,42 @@ export interface UsageSummary {
   byProvider: Record<string, { requests: number; inputTokens: number; outputTokens: number }>;
 }
 
+/** The moment the operator cleared the ledger: rows older than it are gone. */
+export async function clearedAt(env: Env): Promise<number> {
+  const raw = await env.store.get("usage/cleared.json").catch(() => undefined);
+  const at = Number((raw as { at?: unknown } | undefined)?.at ?? 0);
+  return Number.isFinite(at) ? at : 0;
+}
+
+export async function clearLedger(env: Env, now: number): Promise<void> {
+  // Rows are one document each, so a clear is a mark rather than a sweep: an
+  // older row is not listed again, and it is dropped when the store culls it.
+  await env.store.put("usage/cleared.json", { at: now });
+}
+
 export async function recordUsage(env: Env, record: UsageRecord): Promise<void> {
   try {
-    // The row first: if the index write is lost, the row is still there.
+    // One document per request, named after its time: nothing to coordinate, so
+    // two requests finishing at once cannot lose each other's row.
     await env.store.put(`${ROW}${record.id}.json`, record);
-    const index = await indexIds(env);
-    const next = [...index, record.id].slice(-INDEX_CAP);
-    await env.store.put(INDEX, next);
   } catch {
     // A ledger that cannot be written must not fail the request it describes.
   }
 }
 
-async function indexIds(env: Env): Promise<string[]> {
-  const raw = await env.store.get(INDEX).catch(() => undefined);
-  return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : [];
-}
-
-/** The newest rows, newest first. */
+/** The newest rows, newest first. A row's id starts with its time, so the names sort by it. */
 export async function recentRows(env: Env, limit = 200): Promise<UsageRecord[]> {
-  const ids = (await indexIds(env)).slice(-limit).reverse();
-  const rows = await Promise.allSettled(ids.map((id) => env.store.get(`${ROW}${id}.json`)));
+  const since = await clearedAt(env);
+  const keys = (await env.store.list(ROW).catch(() => [] as string[])).sort().slice(-limit).reverse();
+  const rows = await Promise.allSettled(keys.map((key) => env.store.get(key)));
   const out: UsageRecord[] = [];
   for (const result of rows) {
     if (result.status !== "fulfilled") continue;
     const row = result.value;
-    if (row && typeof row === "object") out.push(row as UsageRecord);
+    if (!row || typeof row !== "object") continue;
+    if ((row as { deleted?: boolean }).deleted) continue;
+    if (since > 0 && ((row as UsageRecord).at ?? 0) <= since) continue;
+    out.push(row as UsageRecord);
   }
   return out;
 }

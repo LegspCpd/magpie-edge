@@ -67,3 +67,21 @@ describe("the gateway's own conversations", () => {
     expect(res.status).toBe(404);
   });
 });
+
+describe("two requests of one session finishing together", () => {
+  it("loses neither turn", async () => {
+    const store = new MemoryStore();
+    // Both turns are recorded from the ledger, one row each: nothing here is a
+    // read-modify-write of a shared document.
+    await Promise.all([ask("sess-x", store, "one"), ask("sess-x", store, "two")]);
+
+    const res = await handle({
+      request: new Request("https://gw.example/api/sessions/one?key=sess-x", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY },
+      store,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.session.turns).toBe(2);
+    expect(body.calls).toHaveLength(2);
+  });
+});

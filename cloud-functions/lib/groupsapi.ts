@@ -330,9 +330,8 @@ function modeOf(value: unknown): RoutingMode {
 }
 
 async function historyOf(store: Store): Promise<Record<string, unknown>[]> {
-  const index = await store.get("usage/index.json").catch(() => undefined);
-  const ids = Array.isArray(index) ? index.filter((value): value is string => typeof value === "string").slice(-100).reverse() : [];
-  const rows = await Promise.allSettled(ids.map((rowID) => store.get(`${"usage/row/"}${rowID}.json`)));
+  const keys = (await store.list("usage/row/").catch(() => [] as string[])).sort().slice(-100).reverse();
+  const rows = await Promise.allSettled(keys.map((key) => store.get(key)));
   const out: Record<string, unknown>[] = [];
   for (const row of rows) {
     if (row.status !== "fulfilled" || !row.value || typeof row.value !== "object") continue;

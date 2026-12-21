@@ -166,6 +166,8 @@ export interface UsageRecord {
   reasoningTokens: number;
   keyId?: string;
   attempts: Attempt[];
+  /** The conversation the agent said this turn belongs to, when it said one. */
+  session?: string;
 }
 
 /** Everything the function needs from the platform. */
@@ -189,4 +191,10 @@ export interface Store {
   append(name: string, rows: unknown[]): Promise<void>;
   /** The newest `limit` rows, newest first. */
   tail(name: string, limit: number): Promise<unknown[]>;
+  /**
+   * Every key under a prefix. The ledger and the sessions group their rows this
+   * way: an index document would be a read-modify-write that two requests
+   * finishing together can lose.
+   */
+  list(prefix: string): Promise<string[]>;
 }

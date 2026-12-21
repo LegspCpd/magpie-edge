@@ -399,7 +399,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // The sessions this gateway served itself: rebuilt from the ledger, never
   // from an agent's files.
   if (req.method === "GET" && (path === "/api/sessions" || path === "/api/sessions/one")) {
-    return conversationsRoute(env, url);
+    return conversationsRoute(url, (limit) => recentRows(env, limit));
   }
 
   // The masking page: its allow list and a preview of what a request carries.
@@ -645,6 +645,9 @@ function missingStore(): Env["store"] {
     },
     async append() {},
     async tail() {
+      return [];
+    },
+    async list() {
       return [];
     },
   };

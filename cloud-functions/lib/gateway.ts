@@ -19,7 +19,7 @@ import { addUsage } from "./ir.js";
 import { protocolFor, resolveModel, targetRef, type Target } from "./model.js";
 import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
 import { newRecordId, recordUsage } from "./usage.js";
-import { recordTurn, sessionOf } from "./conversations.js";
+import { sessionOf } from "./conversations.js";
 import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKey, Protocol } from "./types.js";
 import { keyAllows, keyID } from "./keys.js";
 import { loadSettings } from "./ui.js";
@@ -442,10 +442,12 @@ async function record(
     reasoningTokens: usage?.reasoning ?? 0,
     keyId: target?.provider.id,
     attempts,
+    // The conversation the agent named: the sessions page is grouped from the
+    // ledger, so one row is the whole record of the turn (and two requests at
+    // once cannot lose each other's).
+    session,
   };
   await recordUsage(env, row);
-  // The turn belongs to the conversation the agent named, when it named one.
-  if (session) await recordTurn(env, session, row);
 }
 
 /** The keys a provider may be asked on: its list, or the one it was saved with. */

@@ -167,7 +167,8 @@ export async function usageAction(action: string, req: Request, env: Env, isAdmi
   switch (action) {
     case "clear": {
       if (!isAdmin) return json({ error: "only an admin token may clear the ledger" }, 403);
-      await env.store.put("usage/index.json", []);
+      const { clearLedger } = await import("./usage.js");
+      await clearLedger(env, env.now());
       return json({ ok: true });
     }
     case "arrange":

@@ -59,6 +59,9 @@ class MemoryFallback implements Store {
     const current = this.docs.get(name);
     return (Array.isArray(current) ? current : []).slice(-limit).reverse();
   }
+  async list(prefix: string) {
+    return [...this.docs.keys()].filter((key) => key.startsWith(prefix)).sort();
+  }
 }
 
 export async function onRequest(context: EdgeOneContext): Promise<Response> {

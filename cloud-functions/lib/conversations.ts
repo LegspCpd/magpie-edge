@@ -14,11 +14,8 @@
  * deployment already promises not to keep it (`settings.showRequestText`).
  */
 import { json } from "./http.js";
-import type { Env, UsageRecord } from "./types.js";
+import type { UsageRecord } from "./types.js";
 
-const PREFIX = "conversations/";
-const INDEX = `${PREFIX}index.json`;
-const INDEX_CAP = 200;
 const SESSION_CAP = 200;
 
 export interface Turn {
@@ -97,43 +94,39 @@ export function conversationOf(id: string, turns: Turn[]): Conversation {
   };
 }
 
-/** Keeps a turn under its session, and the session under the index. */
-export async function recordTurn(env: Env, id: string, row: UsageRecord): Promise<void> {
-  if (!id) return;
-  const key = `${PREFIX}${encodeURIComponent(id)}.json`;
-  try {
-    const before = await env.store.get(key).catch(() => undefined);
-    const turns = Array.isArray(before) ? (before as Turn[]) : [];
-    const next = [...turns, turnOf(row)].slice(-SESSION_CAP);
-    await env.store.put(key, next);
-    const index = await env.store.get(INDEX).catch(() => undefined);
-    const ids = Array.isArray(index) ? index.filter((value): value is string => typeof value === "string") : [];
-    if (!ids.includes(id)) await env.store.put(INDEX, [...ids, id].slice(-INDEX_CAP));
-  } catch {
-    // A conversation that cannot be written must not fail the turn it describes.
+/**
+ * The conversations the ledger holds, grouped by the session each row names.
+ *
+ * No document of its own: the ledger already writes one row per request, and a
+ * page that grouped a second document would lose a turn whenever two requests
+ * for one session finished together.
+ */
+export async function listConversations(recent: (limit: number) => Promise<UsageRecord[]>): Promise<Conversation[]> {
+  const rows = (await recent(2000)).filter((row) => typeof row.session === "string" && row.session !== "");
+  const bySession = new Map<string, Turn[]>();
+  for (const row of rows) {
+    const id = row.session ?? "";
+    const turns = bySession.get(id) ?? [];
+    turns.push(turnOf(row));
+    bySession.set(id, turns);
   }
-}
-
-export async function listConversations(env: Env): Promise<Conversation[]> {
-  const index = await env.store.get(INDEX).catch(() => undefined);
-  const ids = Array.isArray(index) ? index.filter((value): value is string => typeof value === "string") : [];
-  const rows = await Promise.allSettled(ids.map((id) => env.store.get(`${PREFIX}${encodeURIComponent(id)}.json`)));
   const out: Conversation[] = [];
-  rows.forEach((row, at) => {
-    if (row.status !== "fulfilled" || !Array.isArray(row.value) || row.value.length === 0) return;
-    out.push(conversationOf(ids[at] ?? "", row.value as Turn[]));
-  });
+  for (const [id, turns] of bySession) {
+    turns.sort((a, b) => a.at - b.at);
+    out.push(conversationOf(id, turns.slice(-SESSION_CAP)));
+  }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export async function conversationsRoute(env: Env, url: URL): Promise<Response> {
+export async function conversationsRoute(url: URL, recent: (limit: number) => Promise<UsageRecord[]>): Promise<Response> {
   const one = url.searchParams.get("key") ?? url.searchParams.get("id") ?? "";
+  const sessions = await listConversations(recent);
   if (one) {
-    const turns = (await env.store.get(`${PREFIX}${encodeURIComponent(one)}.json`).catch(() => undefined)) as Turn[] | undefined;
-    if (!Array.isArray(turns) || turns.length === 0) return json({ error: `no session ${one}`, calls: [] }, 404);
-    return json({ session: conversationOf(one, turns), calls: turns });
+    const found = sessions.find((session) => session.id === one);
+    if (!found) return json({ error: `no session ${one}`, calls: [] }, 404);
+    const rows = (await recent(2000)).filter((row) => row.session === one);
+    return json({ session: found, calls: rows.map(turnOf) });
   }
-  const sessions = await listConversations(env);
   return json({
     sessions,
     // What the page's other columns read: nothing here is a file on a machine.

@@ -151,7 +151,11 @@ describe("the Usage page's ledger reads", () => {
 
     const admin = await post("/api/usage/clear", {}, store);
     expect(admin.status).toBe(200);
-    expect(await store.get("usage/index.json")).toEqual([]);
+    // A clear is a mark: the rows before it are not listed again.
+    const mark = (await store.get("usage/cleared.json")) as Record<string, any>;
+    expect(mark.at).toBeGreaterThan(0);
+    const listed = await call("/api/usage/requests", {}, store, CLIENT);
+    expect(((await listed.json()) as Record<string, any>).rows).toEqual([]);
 
     const sessions = await post("/api/usage/archive", {}, store);
     expect(sessions.status).toBe(501);
