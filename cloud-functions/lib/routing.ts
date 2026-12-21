@@ -135,6 +135,10 @@ export function classify(status: number, body: string): FailureKind {
   const words = body.toLowerCase();
   if (status === 401 || status === 403) {
     if (/quota|credit|balance|insufficient|exceeded your current quota|arrears/.test(words)) return "credit";
+    // A blocked address or a captcha is the whole provider refusing this
+    // machine, not this key being wrong: resting the key for a day would hide
+    // a block that clears in minutes (upstream #11028).
+    if (/ip address|blocked|banned|captcha|too many requests/.test(words)) return "forbidden";
     if (/forbidden|not allowed|permission|region/.test(words)) return "forbidden";
     return "auth";
   }

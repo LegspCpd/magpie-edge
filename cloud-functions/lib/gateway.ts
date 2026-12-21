@@ -410,6 +410,13 @@ async function attemptOnce(
     if (json === undefined) return { ok: false, status: 502, message: `${target.provider.id} answered no JSON`, kind: "server_error" };
     const parsed = parseResponse(mustTranslate ? to : from, json);
     const usage = parsed.usage;
+    // An answer with nothing in it is not an answer: a group walks to its next
+    // member rather than handing an agent an empty turn (upstream #11019).
+    // `middleware-empty-reply` wants an empty turn to reach the client, so a
+    // deployment that turned it on keeps the empty reply instead of walking on.
+    if (!parsed.text.trim() && parsed.toolCalls.length === 0 && !parsed.reasoning.trim() && pack.emptyReply !== true) {
+      return { ok: false, status: 502, message: `${target.provider.id} answered nothing`, kind: "server_error" };
+    }
     if (!mustTranslate) {
       // The reply is relayed as the vendor sent it, and the turn is still
       // reported: a push or a mail does not need the reply read.

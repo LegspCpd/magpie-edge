@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { handle } from "../cloud-functions/lib/app.js";
 import { MemoryStore } from "../cloud-functions/lib/store.js";
 import { withThinkingBudget } from "../cloud-functions/lib/anthropic.js";
+import { classify } from "../cloud-functions/lib/routing.js";
 
 const KEY = "magpie-test";
 
@@ -373,5 +374,46 @@ describe("a relay that only answers streams", () => {
     expect(body.choices?.[0]?.message?.content).toBe("from the relay");
     // A client that asked for a whole reply gets one, not a stream.
     expect(body.stream).toBeUndefined();
+  });
+});
+
+describe("what the upstream's own issues found", () => {
+  it("does not rest a key for a day because the provider blocked the address", () => {
+    // A 403 that names the address is the provider refusing this machine.
+    expect(classify(403, "Your IP address is blocked.")).toBe("forbidden");
+    expect(classify(403, "forbidden: region not allowed")).toBe("forbidden");
+    expect(classify(403, "invalid api key")).toBe("auth");
+  });
+
+  it("walks to the group's next member when one answers nothing at all", async () => {
+    const store = new MemoryStore();
+    await store.put("groups.json", [{ id: "g", members: ["empty/m1", "real/m1"], routing: "order", stays: "off" }]);
+    const sent: string[] = [];
+    const answer = await handle({
+      now: () => Date.UTC(2026, 11, 21, 12),
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "group/g", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "empty=https://empty.example/v1|sk-e|m1,real=https://real.example/v1|sk-r|m1" },
+      store,
+      upstream: (async (input: RequestInfo | URL) => {
+        sent.push(String(input));
+        const silent = String(input).includes("empty");
+        return new Response(
+          JSON.stringify({
+            id: "x",
+            object: "chat.completion",
+            choices: [{ index: 0, message: { role: "assistant", content: silent ? "" : "a real answer" }, finish_reason: "stop" }],
+            usage: {},
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    const body = (await answer.json()) as { choices?: { message?: { content?: string } }[] };
+    expect(body.choices?.[0]?.message?.content).toBe("a real answer");
+    expect(sent.length).toBe(2);
   });
 });
