@@ -372,7 +372,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return accountModels(req, catalog);
   }
   if (req.method === "POST" && path === "/api/provider/balance") {
-    return balance(req, env, catalog);
+    return balance(req, env, catalog, isAdmin(env, caller));
   }
   if (req.method === "POST" && path === "/api/provider/key") {
     return revealKey(req, env, catalog, isAdmin(env, caller));

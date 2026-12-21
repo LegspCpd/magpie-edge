@@ -293,7 +293,7 @@ export async function move(env: Env, pool: ProviderPool, input: Record<string, u
  * SiliconFlow's /v1/user/info). Any other provider answers that this
  * deployment knows no read for it rather than guessing an endpoint.
  */
-export async function balance(req: Request, env: Env, pool: ProviderPool): Promise<Response> {
+export async function balance(req: Request, env: Env, pool: ProviderPool, isAdmin = false): Promise<Response> {
   const body = await readJson(req);
   if (!body.ok) return json({ error: body.message }, body.status);
   const input = body.value as Record<string, unknown>;
@@ -302,10 +302,20 @@ export async function balance(req: Request, env: Env, pool: ProviderPool): Promi
   if (!provider) return json({ ok: false, error: `no provider ${id}`, looked: false, amount: "", groups: [] }, 200);
 
   const draftURL = typeof input.balanceURL === "string" ? input.balanceURL.trim() : "";
+  if (draftURL && !isAdmin) {
+    // A caller-chosen URL is only ever asked for the operator: the answer to
+    // "ask this address" is a request the deployment makes in the operator's
+    // name, and a plain gateway key may not spend that.
+    return json({ ok: false, error: "only an admin token may ask a Balance URL this deployment has not saved", looked: false, amount: "", groups: [] }, 403);
+  }
   const draftPath = typeof input.balancePath === "string" ? input.balancePath.trim() : "";
   const method = typeof input.balanceMethod === "string" && input.balanceMethod ? input.balanceMethod.toUpperCase() : "GET";
-  const headers = authHeaders(provider, "chat");
+  // The provider's own key goes nowhere but the provider's own origin: a URL
+  // the caller chose is asked with the token the caller typed and nothing else,
+  // or the deployment would hand the stored credential to any address.
+  const headers = new Headers();
   if (typeof input.balanceToken === "string" && input.balanceToken) headers.set("authorization", `Bearer ${input.balanceToken}`);
+  headers.set("accept", "application/json");
   if (input.headers && typeof input.headers === "object") {
     for (const [name, value] of Object.entries(input.headers as Record<string, unknown>)) {
       if (typeof value === "string" && value) headers.set(name, value);
@@ -318,7 +328,7 @@ export async function balance(req: Request, env: Env, pool: ProviderPool): Promi
 
   if (draftURL) {
     const url = draftPath ? `${draftURL.replace(/\/+$/, "")}/${draftPath.replace(/^\/+/, "")}` : draftURL;
-    if (!/^https?:\/\//i.test(url)) return fail(`not a URL: ${url}`);
+    if (!/^https:\/\//i.test(url)) return fail(`not an https URL: ${url}`);
     try {
       const res = await env.upstream(url, { method, headers, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
       const text = await res.text().catch(() => "");
@@ -334,6 +344,9 @@ export async function balance(req: Request, env: Env, pool: ProviderPool): Promi
   const host = hostOf(provider);
   const read = balanceReadFor(host);
   if (!read) return fail(`no balance read is known for ${host || provider.id}; set a Balance URL in the editor`);
+  // Only now, at the provider's own origin, does its key travel.
+  const signed = authHeaders(provider, "chat");
+  signed.forEach((value, name) => headers.set(name, value));
 
   const origin = (() => {
     try {

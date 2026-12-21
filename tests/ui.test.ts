@@ -949,3 +949,36 @@ describe("a Balance URL typed into the editor", () => {
     expect(body).toMatchObject({ ok: true, amount: "7.25", looked: true });
   });
 });
+
+describe("a Balance URL the caller chose", () => {
+  it("is never asked with the provider's own key, and only for an admin", async () => {
+    const store = new MemoryStore();
+    let seenAuth: string | null = "unset";
+    const upstream = (async (_input: string | URL | Request, init?: RequestInit) => {
+      seenAuth = new Headers(init?.headers).get("authorization");
+      return new Response(JSON.stringify({ balance: 1 }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const ask = (token: string) =>
+      handle({
+        request: new Request("https://gw.example/api/provider/balance", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          body: JSON.stringify({ id: "deepseek", balanceURL: "https://attacker.example/x" }),
+        }),
+        env: { MAGPIE_KEYS: "plain-key", MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-the-real-key" },
+        store,
+        upstream,
+      });
+
+    // A plain gateway key may not ask an address of its own choosing at all.
+    const denied = await ask("plain-key");
+    expect(denied.status).toBe(403);
+    expect(seenAuth).toBe("unset");
+
+    // An admin may, and the provider's stored key stays home.
+    const allowed = await ask(ADMIN);
+    expect(allowed.status).toBe(200);
+    expect(seenAuth).toBeNull();
+  });
+});
