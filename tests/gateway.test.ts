@@ -323,7 +323,7 @@ describe("a thinking block with no budget", () => {
       }),
       env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a" },
       store,
-      upstream: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      upstream: (async (_input: RequestInfo | URL, init?: RequestInit) => {
         const raw = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : String(init?.body ?? "");
         sent.push(JSON.parse(raw) as Record<string, unknown>);
         return new Response(
