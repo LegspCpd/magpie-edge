@@ -10,9 +10,10 @@
   "scripts": {
     "build": "node edge/scripts/build.mjs",
     "typecheck": "tsc --noEmit",
+    "audit": "node edge/scripts/audit.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm run test && npm run build"
+    "check": "npm run typecheck && npm run audit && npm run test && npm run build"
   },
   "dependencies": {
     "@edgeone/pages-blob": "^0.0.21",

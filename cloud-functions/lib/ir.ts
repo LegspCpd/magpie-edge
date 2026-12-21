@@ -127,10 +127,6 @@ export function textOf(parts: IrPart[]): string {
   return out;
 }
 
-export function emptyUsage(): IrUsage {
-  return {};
-}
-
 export function addUsage(into: IrUsage, from: IrUsage | undefined): IrUsage {
   if (!from) return into;
   return {
@@ -155,44 +151,10 @@ export function imageFromUrl(url: string): IrImage | undefined {
   return undefined;
 }
 
-export function dataUrlOf(image: IrImage): string {
-  if (image.data) return `data:${image.mediaType};base64,${image.data}`;
-  return image.url ?? "";
-}
-
 /** Tools a protocol names by a nested object and one by a flat one. */
 export function normaliseParameters(parameters: unknown): unknown {
   if (parameters && typeof parameters === "object") return parameters;
   return { type: "object", properties: {} };
-}
-
-/** A stop reason from a vendor word, with the protocol's own spelling kept for the trace. */
-export function finishFrom(protocol: Protocol, raw: string | null | undefined): IrFinish {
-  const word = (raw ?? "").toLowerCase();
-  switch (protocol) {
-    case "chat":
-      if (word === "stop") return "stop";
-      if (word === "length") return "length";
-      if (word === "tool_calls" || word === "function_call") return "tool_calls";
-      if (word === "content_filter") return "content_filter";
-      return "other";
-    case "anthropic":
-      if (word === "end_turn" || word === "stop_sequence") return "stop";
-      if (word === "max_tokens") return "length";
-      if (word === "tool_use") return "tool_calls";
-      if (word === "refusal") return "content_filter";
-      return "other";
-    case "responses":
-      if (word === "completed") return "stop";
-      if (word === "incomplete") return "length";
-      if (word === "failed") return "other";
-      return "other";
-    case "gemini":
-      if (word === "stop") return "stop";
-      if (word === "max_tokens") return "length";
-      if (word === "safety" || word === "recitation" || word === "blocklist") return "content_filter";
-      return "other";
-  }
 }
 
 /** The finish a client's protocol spells for ours. */

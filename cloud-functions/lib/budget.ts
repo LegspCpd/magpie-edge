@@ -76,19 +76,6 @@ export function checkBudget(key: GatewayKey | undefined, rows: UsageRecord[], no
   return { ok: true, spend, budget };
 }
 
-/** A key's budget as the page draws it, with what it has used. */
-export function budgetJSON(key: GatewayKey, rows: UsageRecord[], now: number): Record<string, unknown> {
-  const spend = spendOf(rows, key, now);
-  return {
-    tokens: key.budget?.tokens ?? 0,
-    cost: key.budget?.cost ?? 0,
-    windowHours: Math.round((key.budget?.windowMs ?? DAY) / 3_600_000),
-    usedTokens: spend.used,
-    usedCost: Number(spend.cost.toFixed(4)),
-    requests: spend.requests,
-  };
-}
-
 /** Reads the ledger once per request for a key that carries a budget. */
 export async function budgetVerdict(env: Env, key: GatewayKey | undefined, recent: (limit: number) => Promise<UsageRecord[]>): Promise<BudgetVerdict> {
   if (!key || (key.budget?.tokens === undefined && key.budget?.cost === undefined)) {

@@ -74,9 +74,9 @@ export interface SseEvent {
 export function parseSseChunk(buffer: string): { events: SseEvent[]; rest: string } {
   const events: SseEvent[] = [];
   let rest = buffer;
-  for (;;) {
+  // Every turn takes a frame off the front, so the loop ends with the buffer.
+  while (rest.includes("\n\n")) {
     const boundary = rest.indexOf("\n\n");
-    if (boundary < 0) break;
     const block = rest.slice(0, boundary);
     rest = rest.slice(boundary + 2);
     const event = parseSseBlock(block);
@@ -109,13 +109,14 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerat
   const decoder = new TextDecoder();
   let buffer = "";
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    // The reader says when it is done: the loop ends with the stream.
+    let chunk = await reader.read();
+    while (!chunk.done) {
+      buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
       const parsed = parseSseChunk(buffer);
       buffer = parsed.rest;
       for (const event of parsed.events) yield event;
+      chunk = await reader.read();
     }
     buffer += decoder.decode();
     if (buffer.trim().length > 0) {
@@ -125,13 +126,6 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerat
   } finally {
     reader.releaseLock();
   }
-}
-
-/** Encodes one event as the `data: …\n\n` a client reads. */
-export function sseData(payload: unknown, event?: string): Uint8Array {
-  const data = typeof payload === "string" ? payload : JSON.stringify(payload);
-  const frame = event ? `event: ${event}\ndata: ${data}\n\n` : `data: ${data}\n\n`;
-  return new TextEncoder().encode(frame);
 }
 
 /** A stream built from an async producer, so a translation can push as it reads. */

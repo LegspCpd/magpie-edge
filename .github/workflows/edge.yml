@@ -51,6 +51,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Static audit
+        run: npm run audit
+
       - name: Test
         run: npm test
 
@@ -94,6 +97,13 @@ jobs:
 
       # A Cloud Function gets 6 MB of request body and a 120 s turn. A limit
       # this backend relies on is written down where the code reads it.
+      - name: The port map has nothing pending
+        run: |
+          if grep -q '| \*\*pending\*\*' edge/PORT.md; then
+            echo "edge/PORT.md still lists a pending package" >&2
+            exit 1
+          fi
+
       - name: Limits the backend relies on are documented
         run: |
           grep -q '6 MB' edge/README.md

@@ -5,7 +5,7 @@
  * and magpie answers it on any provider, so `writeAnthropicStream` is what
  * a Claude Code turn sees when the model behind it is an OpenAI one.
  */
-import type { IrContentPart, IrMessage, IrPart, IrRequest, IrResponse, IrStreamEvent, IrToolCall, IrUsage } from "./ir.js";
+import type { IrContentPart, IrMessage, IrPart, IrRequest, IrResponse, IrStreamEvent, IrToolCall } from "./ir.js";
 import { imageFromUrl, normaliseParameters } from "./ir.js";
 
 type Json = Record<string, unknown>;
@@ -548,7 +548,3 @@ function safeJson(text: string): unknown {
   }
 }
 
-/** Anthropic counts cache tokens inside input_tokens; the ledger wants them apart. */
-export function splitAnthropicUsage(usage: IrUsage): IrUsage {
-  return usage;
-}
