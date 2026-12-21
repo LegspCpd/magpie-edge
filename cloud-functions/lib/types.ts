@@ -53,6 +53,12 @@ export interface Provider {
   auth?: AuthStyle;
   /** Extra headers sent upstream, after the auth ones. */
   headers?: Record<string, string>;
+  /**
+   * A relay that only answers streams (upstream's StreamOnly, #10980): the
+   * gateway opens one even for a client that asked for a whole reply, and
+   * assembles the answer from it.
+   */
+  streamOnly?: boolean;
   models: ModelSpec[];
   enabled: boolean;
   /** Rest until this epoch-ms when the whole provider answered "out of credit". */

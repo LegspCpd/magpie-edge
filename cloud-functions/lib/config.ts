@@ -216,6 +216,8 @@ export function providersFromStore(value: unknown): Provider[] {
         : (preset?.models ?? []).map((model) => ({ id: model })),
       enabled: provider.enabled !== false,
       restingUntil: provider.restingUntil,
+      // A relay that only answers streams says so in the store.
+      ...(provider.streamOnly === true ? { streamOnly: true } : {}),
     });
   }
   return out;

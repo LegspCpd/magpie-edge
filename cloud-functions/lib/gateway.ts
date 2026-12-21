@@ -14,7 +14,7 @@ import { parseChatRequest, buildChatRequest, parseChatResponse, buildChatRespons
 import { parseGeminiRequest, buildGeminiRequest, parseGeminiResponse, buildGeminiResponse, readGeminiStream, writeGeminiStream } from "./gemini.js";
 import { parseResponsesRequest, buildResponsesRequest, parseResponsesResponse, buildResponsesResponse, readResponsesStream, writeResponsesStream } from "./responses.js";
 import { readJson, sseEvents, SSE_HEADERS, errorResponse, readableFrom } from "./http.js";
-import type { IrRequest, IrResponse, IrStreamEvent, IrUsage } from "./ir.js";
+import type { IrFinish, IrRequest, IrResponse, IrStreamEvent, IrUsage } from "./ir.js";
 import { addUsage } from "./ir.js";
 import { protocolFor, resolveModel, targetRef, type Target } from "./model.js";
 import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
@@ -330,7 +330,11 @@ async function attemptOnce(
   const tier = serviceTierOf(pack, asked, target.provider.id);
   const base = upstreamURL(target, to);
   if (!base) return { ok: false, status: 502, message: `provider ${target.provider.id} has no base URL for ${to}`, kind: "bad_request" };
-  const url = ir.stream ? streamingURL(base, to) : base;
+  // A relay that only answers streams is asked for one, and the answer is
+  // gathered into the whole reply the client wanted.
+  const streamOnly = target.provider.streamOnly === true && !ir.stream;
+  const askingStream = ir.stream || streamOnly;
+  const url = askingStream ? streamingURL(base, to) : base;
 
   // A rewritten body goes through the representation. Two things force that:
   // the client's protocol differs from the vendor's, or a plugin (masking,
@@ -338,8 +342,10 @@ async function attemptOnce(
   // `middleware-service-tier`: the field this vendor's request carries.
   const withTier: IrRequest = tier ? { ...ir, raw: { ...(ir.raw ?? {}), service_tier: tier } } : ir;
   const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten || tier !== "";
-  let payload = mustTranslate
-    ? new TextEncoder().encode(JSON.stringify(build(from, to, withTier, target.model)))
+  let payload = mustTranslate || streamOnly
+    ? new TextEncoder().encode(
+        JSON.stringify({ ...((build(from, to, withTier, target.model) as unknown) as Record<string, unknown>), stream: askingStream }),
+      )
     : renameModel(rawBody, asked, target.model);
   // A thinking block with no budget is refused by a strict Anthropic endpoint:
   // one is filled in, from the effort asked for.
@@ -352,9 +358,9 @@ async function attemptOnce(
       // bytes that are not JSON are relayed as they are
     }
   }
-  const headers = upstreamHeaders(clientReq, target, to, ir.stream, key?.key);
+  const headers = upstreamHeaders(clientReq, target, to, askingStream, key?.key);
 
-  const timeout = AbortSignal.timeout(ir.stream ? STREAM_TIMEOUT_MS : WHOLE_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(askingStream ? STREAM_TIMEOUT_MS : WHOLE_TIMEOUT_MS);
   let res: Response;
   try {
     res = await env.upstream(url, { method: "POST", headers, body: payload as unknown as BodyInit, signal: timeout });
@@ -383,6 +389,22 @@ async function attemptOnce(
     "x-magpie-model": target.model,
   };
 
+  if (streamOnly) {
+    // The relay's events, gathered: what a client that asked for a whole reply
+    // gets, and what the ledger records.
+    const gathered = await collectStream(readStream(to, sseEvents(res.body ?? new ReadableStream()), target.model), ir.model);
+    const body = responseFor(from, restore(applyPackReply(pack, gathered), replyHooks, pluginContext), ir.model);
+    return {
+      ok: true,
+      status: 200,
+      usageKnown: true,
+      usage: gathered.usage,
+      response: new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headersOut },
+      }),
+    };
+  }
   if (!ir.stream) {
     const json = (await res.json().catch(() => undefined)) as unknown;
     if (json === undefined) return { ok: false, status: 502, message: `${target.provider.id} answered no JSON`, kind: "server_error" };
@@ -522,6 +544,54 @@ export function renameModel(raw: Uint8Array, asked: string, native: string): Uin
 }
 
 /** `wordGuard` put back as a reply hook, for the plugin that masks rather than refuses. */
+/**
+ * A streamed answer, gathered into the whole reply a client asked for: the
+ * text in order, the tool calls by index, and what the vendor counted.
+ */
+async function collectStream(events: AsyncIterable<IrStreamEvent>, model: string): Promise<IrResponse> {
+  let text = "";
+  let reasoning = "";
+  let finish: IrFinish = "stop";
+  const calls = new Map<number, { id: string; name: string; args: string }>();
+  let usage: IrUsage = {};
+  for await (const event of events) {
+    switch (event.type) {
+      case "text":
+        text += event.text;
+        break;
+      case "reasoning":
+        reasoning += event.text;
+        break;
+      case "tool_start":
+        calls.set(event.index, { id: event.id, name: event.name, args: "" });
+        break;
+      case "tool_args": {
+        const call = calls.get(event.index) ?? { id: `call-${event.index}`, name: "", args: "" };
+        call.args += event.delta;
+        calls.set(event.index, call);
+        break;
+      }
+      case "usage":
+        usage = addUsage(usage, event.usage);
+        break;
+      case "finish":
+        finish = event.finish;
+        break;
+      default:
+        break;
+    }
+  }
+  return {
+    id: `stream-${Math.random().toString(36).slice(2, 10)}`,
+    model,
+    text,
+    reasoning,
+    toolCalls: [...calls.values()].map((call) => ({ type: "tool_call" as const, id: call.id, name: call.name, arguments: call.args })),
+    finish,
+    usage,
+  };
+}
+
 /** A one-token turn on the provider a session will use, whose answer is thrown away. */
 async function warmUp(env: Env, target: Target, ir: IrRequest): Promise<void> {
   const url = target.provider.base[target.provider.api] ?? "";

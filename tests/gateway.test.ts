@@ -337,3 +337,41 @@ describe("a thinking block with no budget", () => {
     expect((body.thinking as { budget_tokens?: number } | undefined)?.budget_tokens).toBe(2048);
   });
 });
+
+describe("a relay that only answers streams", () => {
+  it("is asked for one, and the client's whole reply is gathered from it", async () => {
+    const store = new MemoryStore();
+    await store.put("providers.json", [
+      { id: "only-stream", name: "Only Stream", base: { chat: "https://relay.example/v1" }, api: "chat", key: "k", models: [{ id: "m1" }], enabled: true, streamOnly: true },
+    ]);
+    let asked: Record<string, unknown> = {};
+    const answer = await handle({
+      now: () => Date.UTC(2026, 11, 21, 12),
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "only-stream/m1", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a" },
+      store,
+      upstream: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        asked = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as Record<string, unknown>;
+        const frame = (delta: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+          `data: ${JSON.stringify({ id: "s", object: "chat.completion.chunk", choices: [{ index: 0, delta, ...extra }] })}\n\n`;
+        const body = [
+          frame({ role: "assistant", content: "from " }),
+          frame({ content: "the relay" }),
+          frame({}, { finish_reason: "stop" }),
+          `data: ${JSON.stringify({ id: "s", usage: { prompt_tokens: 4, completion_tokens: 2 } })}\n\n`,
+          "data: [DONE]\n\n",
+        ].join("");
+        return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+      }) as unknown as typeof fetch,
+    });
+    expect(asked["stream"]).toBe(true);
+    const body = (await answer.json()) as { choices?: { message?: { content?: string } }[]; stream?: unknown };
+    expect(body.choices?.[0]?.message?.content).toBe("from the relay");
+    // A client that asked for a whole reply gets one, not a stream.
+    expect(body.stream).toBeUndefined();
+  });
+});
