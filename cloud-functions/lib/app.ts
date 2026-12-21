@@ -172,7 +172,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     }
     return answer;
   }
-  if (req.method === "POST" && path === "/logout") {
+  if ((req.method === "POST" || req.method === "GET") && path === "/logout") {
     return logoutRoute(req);
   }
   if (req.method === "GET" && path === "/api/session") {

@@ -125,6 +125,39 @@ function cookieHeader(token: string, secure: boolean): string {
   return `${COOKIE}=${encodeURIComponent(token)}; ${flags.join("; ")}`;
 }
 
+const ATTEMPTS = "auth/attempts.json";
+const MAX_TRIES = 5;
+const LOCK_MS = 10 * 60_000;
+
+interface Attempts {
+  n: number;
+  until: number;
+}
+
+/** How many tries a caller has left, and when it may try again. */
+async function attemptState(env: Env, who: string, now: number): Promise<Attempts> {
+  const raw = await env.store.get(ATTEMPTS).catch(() => undefined);
+  const all = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, Attempts>) : {};
+  const mine = all[who];
+  if (!mine || mine.until <= now) return { n: 0, until: 0 };
+  return mine;
+}
+
+async function noteAttempt(env: Env, who: string, ok: boolean, now: number): Promise<void> {
+  const raw = await env.store.get(ATTEMPTS).catch(() => undefined);
+  const all = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, Attempts>) : {};
+  if (ok) {
+    delete all[who];
+  } else {
+    const before = all[who] && all[who]!.until > now ? all[who]!.n : 0;
+    const n = before + 1;
+    all[who] = n >= MAX_TRIES ? { n, until: now + LOCK_MS } : { n, until: now + LOCK_MS };
+  }
+  // The map is small and per-deployment; a stale entry is dropped on its own
+  // next read.
+  await env.store.put(ATTEMPTS, all).catch(() => undefined);
+}
+
 /** `POST /login`: the form's account check, and the cookie it sets. */
 export async function loginRoute(env: Env, req: Request, now: number): Promise<Response> {
   const account = accountOf(env);
@@ -145,7 +178,16 @@ export async function loginRoute(env: Env, req: Request, now: number): Promise<R
     password = String(form?.get("password") ?? "");
   }
 
+  // A wrong password is worth a wait: five tries, then ten minutes.
+  const who = `${clientOf(req)}|${user.trim().toLowerCase()}`;
+  const tried = await attemptState(env, who, now);
+  if (tried.n >= MAX_TRIES && tried.until > now) {
+    const minutes = Math.ceil((tried.until - now) / 60_000);
+    return json({ error: `too many tries: wait ${minutes} minute${minutes === 1 ? "" : "s"}` }, 429);
+  }
+
   const ok = sameSecret(user.trim().toLowerCase(), account.user.toLowerCase()) && sameSecret(password, account.password);
+  await noteAttempt(env, who, ok, now);
   if (!ok) {
     // One answer for a wrong user and a wrong password: which one was wrong is
     // not a stranger's business.
@@ -157,10 +199,19 @@ export async function loginRoute(env: Env, req: Request, now: number): Promise<R
   return json({ user: account.user, expiresAt: now + SESSION_MS }, 200, { "set-cookie": cookieHeader(token, secure) });
 }
 
-/** `POST /logout`: the cookie goes, and nothing else changes. */
+/** The caller's address, as the platform reports it: the login is throttled by it. */
+function clientOf(req: Request): string {
+  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "this";
+}
+
+/** `POST /logout` (and `GET`, from a link): the cookie goes, and nothing else changes. */
 export function logoutRoute(req: Request): Response {
   const secure = new URL(req.url).protocol === "https:";
   const cleared = `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? "; Secure" : ""}`;
+  if (req.method === "GET") {
+    // A browser that followed a link wants the form back, not JSON.
+    return new Response(null, { status: 303, headers: { location: "/login", "set-cookie": cleared, "cache-control": "no-store" } });
+  }
   return json({ ok: true }, 200, { "set-cookie": cleared });
 }
 

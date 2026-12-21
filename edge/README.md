@@ -66,7 +66,7 @@ Two consequences worth stating plainly:
 | `GET /api/keys`, `POST /api/keys` | Gateway keys (`magpie`, `magpie-<agent>`) |
 | `GET/POST /api/masking/{allow,rules,route}`, `POST /api/masking/preview` | The masking page: words let through, words always masked, and a preview that never hands back what it hid |
 | `GET /api/caller-keys`, `POST /api/caller-keys/<action>` | The Gateway page's keys: list, add (secret shown once), rename, limit, model set, admin switch, reset, copy, off, delete. A switch that belongs to a machine (library, sessions, MCP, quotas) answers 501 with why |
-| `GET /login`, `POST /login`, `POST /logout`, `GET /api/session` | The admin's account: the form, the check, the cookie, and who is signed in |
+| `GET /login`, `POST /login`, `GET/POST /logout`, `GET /api/session` | The admin's account: the form, the check (five wrong tries then ten minutes), the cookie, and who is signed in |
 | `GET /boot.js` | `window.bootPrefs` (`web`, `gateway`, `gatewayWhy`), and `?key=` sets the `magpie_key` cookie the API reads — the served page cannot send a header |
 | `GET /api/settings`, `POST /api/settings` | The settings document, flat as the page assigns it; writes need the admin token |
 | `GET /v1/magpie/usage`, `GET /api/usage` | The ledger's summary and last 100 rows |

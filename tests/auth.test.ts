@@ -138,6 +138,37 @@ describe("the admin account", () => {
     expect(open.status).toBe(200);
   });
 
+  it("makes a caller wait after five wrong tries", async () => {
+    const store = new MemoryStore();
+    for (let i = 0; i < 5; i += 1) {
+      const res = await call("/login", { method: "POST", body: JSON.stringify({ user: USER, password: "nope" }) }, store, "");
+      expect(res.status).toBe(401);
+    }
+    const blocked = await call("/login", { method: "POST", body: JSON.stringify({ user: USER, password: PASSWORD }) }, store, "");
+    expect(blocked.status).toBe(429);
+    expect(((await blocked.json()) as Record<string, any>).error).toContain("too many tries");
+
+    // Ten minutes later the right password works again.
+    const later = await handle({
+      now: () => NOW + 11 * 60_000,
+      request: new Request("https://gw.example/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user: USER, password: PASSWORD }),
+      }),
+      env: env(),
+      store,
+    });
+    expect(later.status).toBe(200);
+  });
+
+  it("sends a browser that followed the logout link back to the form", async () => {
+    const res = await call("/logout", { method: "GET" }, new MemoryStore(), "");
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/login");
+    expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
+  });
+
   it("forgets the session on logout", async () => {
     const store = new MemoryStore();
     const cookie = await signIn(store);

@@ -67,8 +67,9 @@ claude
 ```
 
 The web UI is the official one: `internal/gui/assets`, copied by the build —
-never a rewrite. Sign in at `/login` (the admin account above); the session is
-an HttpOnly cookie, and `/boot.js` hands the page the gateway key it calls with.
+never a rewrite. Sign in at `/login` (the admin account above; five wrong tries
+wait ten minutes); the session is an HttpOnly cookie that stands in for the
+gateway key the pages would otherwise need, and `/logout` ends it.
 An agent's wire API (`/v1/chat/completions`, `/v1/messages`, `/v1/models`, the
 Ollama API) is never behind the login: it has its own gateway key.
 
