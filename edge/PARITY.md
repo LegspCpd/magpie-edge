@@ -18,9 +18,11 @@ computer itself (a terminal, a tray, a native binary); the page says so.
 | Translation between any two of them, streaming, tool calls, reasoning | **Here** — `lib/ir.ts` and the four modules; same-protocol requests are relayed as the vendor's own bytes |
 | Ollama's API for a client that takes only that | **Here** — `lib/ollama.ts` |
 | `/v1/magpie/route`, `/v1/magpie/trace`: what served the session's last turn, and that turn's attempts | **Here** — `lib/sessionreads.ts` |
+| The status line Claude Code draws | **Here** — `lib/statusline.ts` |
+| Short-lived keys, issued and revocable | **Here** — `lib/issuedkeys.ts` |
 | Per-provider key pools, a key rested alone | **Here** — `lib/gateway.ts` (`keysOf`, per-key rest), `lib/routing.ts` |
 | Failover over a routing group, rests by failure class | **Here** — `lib/routing.ts` |
-| Affinity: a conversation stays on the account that answered it | **Machine** — the pin lives in the gateway's memory on the original; here a conversation's session is recorded but not pinned |
+| Affinity: a conversation stays on the account that answered it | **Here** — `lib/affinity.ts`: the session's pin is a document, and a group's `stays` says how long it holds |
 | Account pools of subscription sign-ins, auto-switch on quota | **Machine** — the sign-ins live in a keychain; the marketplace vendors are ported over *imported* sign-ins (`lib/vendors/`) |
 | Quota reads per subscription, reset times | **Machine** — read from the vendor's pages with the machine's cookies. `provider/balance` covers the vendors that document a balance API |
 | Codex backend, Claude subscription bridge, Vertex, Bedrock SigV4, mTLS | **Machine** — each needs the vendor's own client, certificate store or signer |
@@ -29,7 +31,7 @@ computer itself (a terminal, a tray, a native binary); the page says so.
 | Usage ledger, heatmap, request table, prices | **Here** — `lib/{usage,usageapi,pricing}.ts` |
 | Budget per key | **Here** — `lib/budget.ts` |
 | OTLP traces | **Here** — `lib/otlp.ts` |
-| Search (a provider that cannot search, answered by a search API) | **Not yet** — needs a search API's key and answer shapes; the vendor plugin route covers the searchers that sell one |
+| Search (a provider that cannot search, answered by a search API) | **Here** — `lib/searchapi.ts` (Tavily, Brave, Exa, Jina, SearXNG) and a `web_search` tool on the MCP server |
 | One MCP server replacing the Library's several | **Here**, for what the deployment offers (`lib/mcphub.ts`); the Library's own servers are **Sync** |
 
 ## Providers and keys

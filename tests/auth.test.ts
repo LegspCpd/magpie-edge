@@ -95,6 +95,22 @@ describe("the admin account", () => {
     expect(res.status).toBe(200);
   });
 
+  it("lets a signed-in browser reach the pages without a gateway key", async () => {
+    const store = new MemoryStore();
+    const cookie = await signIn(store);
+    // The cookie alone: no key, no token.
+    const res = await handle({
+      now: () => NOW,
+      request: new Request("https://gw.example/api/state", { headers: { cookie } }),
+      env: env(),
+      store,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, any>;
+    expect(Array.isArray(body.agents)).toBe(true);
+    expect(body.settings).toBeTypeOf("object");
+  });
+
   it("takes the operator's token as well, for a program", async () => {
     const store = new MemoryStore();
     const res = await call("/api/state", {}, store, "adm-token", { MAGPIE_ADMIN_TOKEN: "adm-token" });

@@ -92,12 +92,14 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
     (group) => !tombstones.has(group.id),
   );
   const fromStoreKeys = storedKeys(doc(storedKeysDoc));
-  const keys = mergeKeys(keysFromEnv(env.vars["MAGPIE_KEYS"]), fromStoreKeys);
+  // An issued key stops being one when its hour is up.
+  const liveStoreKeys = fromStoreKeys.filter((key) => key.expiresAt === undefined || key.expiresAt > env.now());
+  const keys = mergeKeys(keysFromEnv(env.vars["MAGPIE_KEYS"]), liveStoreKeys);
   return {
     providers,
     groups,
     keys,
-    storedKeys: fromStoreKeys,
+    storedKeys: liveStoreKeys,
     storedGroups: groupsFromStore(doc(storedGroups)),
     storedProviders: fromStore,
     accountProviders: providersOfAccounts(live).map((provider) => provider.id),
@@ -268,15 +270,16 @@ export function groupsFromEnv(raw: string | undefined): Group[] {
     if (equals <= 0) continue;
     const id = trimmed.slice(0, equals).trim();
     const rest = trimmed.slice(equals + 1);
-    const [members, routing] = rest.includes("|") ? rest.split("|", 2) : [rest, ""];
+    // `id=members|routing|stays`: the last two are optional.
+    const [members, routing, stays] = rest.split("|", 3);
     out.push({
       id,
-      members: members
+      members: (members ?? "")
         .split(",")
         .map((member) => member.trim())
         .filter((member) => member.length > 0),
       routing: normaliseRouting(routing as RoutingMode | undefined),
-      stays: "auto",
+      stays: stays === "session" || stays === "turn" || stays === "off" ? stays : "auto",
     });
   }
   return out;

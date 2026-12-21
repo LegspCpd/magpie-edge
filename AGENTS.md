@@ -9,7 +9,7 @@ TypeScript to run on EdgeOne Makers. The original Go implementation is
 
 - Every route is served by `cloud-functions/[[default]].ts`; the work lives in
   `cloud-functions/lib/`, one module per job.
-- `npm run check` is the whole check: `tsc --noEmit`, `vitest` (167 tests) and
+- `npm run check` is the whole check: `tsc --noEmit`, `vitest` (177 tests) and
   the build (which copies the official UI and bundles the function with guards).
   CI runs it on Node 20 and 22, a contract job, and the platform's own build (a production install and `npm run build`) — about a minute.
 - There is no other test suite. The original's Go tests are not here.
@@ -32,6 +32,13 @@ this port are:
   one; a published page runs in a sandbox with no same-origin power.
 - **A change that touches no Go file cannot break the original** — there are no
   Go files. Every change lands on `main` and runs the port's own check.
+
+## Running it
+
+`npm run build` then `npm run dev` serves the deployment on
+`http://127.0.0.1:3426` — the platform's own order (static files in front, the
+function behind), with the environment variables of the shell. Sign in at
+`/login` with `MAGPIE_ADMIN_USER` / `MAGPIE_ADMIN_PASSWORD`.
 
 ## Adding a capability
 

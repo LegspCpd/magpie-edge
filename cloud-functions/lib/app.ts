@@ -28,6 +28,9 @@ import { routeOf, traceOf } from "./sessionreads.js";
 import { artifactsRoute, servePage } from "./artifacts.js";
 import { ollamaChat, ollamaShow, ollamaTags, ollamaVersion } from "./ollama.js";
 import { mcpHub } from "./mcphub.js";
+import { searchRoute } from "./searchapi.js";
+import { issueKeyRoute, revokeKeyRoute } from "./issuedkeys.js";
+import { statuslineRoute } from "./statusline.js";
 import { loginPage, loginRequired, loginRoute, logoutRoute, sameSecret, sessionOf, sessionRoute } from "./auth.js";
 import { memoryMCP, memoryRoute } from "./memoryapi.js";
 import { agentDeleteRoute, agentSyncRoute, librarySyncRoute, sessionSyncRoute } from "./syncapi.js";
@@ -103,6 +106,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return json({ ok: true, name: "magpie", version: VERSION });
   }
 
+  // Who this browser is, if anyone: a signed-in session stands in for a key
+  // below, and the gate further down decides what it may reach.
+  const session = await sessionOf(env, req, env.now());
   const catalog = await loadCatalog(env);
   // A read is answered from the instance's own memory; only a write needs a
   // store that keeps it. Two POSTs read and never write (a key's secret, a
@@ -136,10 +142,14 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       503,
     );
   }
-  const auth = checkKey(req, catalog.keys, {
-    allowAnonymous: env.vars["MAGPIE_ALLOW_ANONYMOUS"] === "1",
-    adminToken: env.vars["MAGPIE_ADMIN_TOKEN"],
-  });
+  // A signed-in browser is the operator: it carries a session, not a gateway
+  // key, and asking it for one would lock the pages to anyone who has a key.
+  const auth: { ok: boolean; status?: number; message?: string; caller?: Caller } = session
+    ? { ok: true, caller: { token: "", agent: "admin", anonymous: false, admin: true } }
+    : checkKey(req, catalog.keys, {
+        allowAnonymous: env.vars["MAGPIE_ALLOW_ANONYMOUS"] === "1",
+        adminToken: env.vars["MAGPIE_ADMIN_TOKEN"],
+      });
 
   if (path === "/v1/models" || path === "/models") {
     // The list is readable without a key: an agent asks for it before its
@@ -169,7 +179,6 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return sessionRoute(env, req, env.now());
   }
 
-  const session = await sessionOf(env, req, env.now());
   if (loginRequired(env) && !session && needsLogin(path) && !adminTokenMatches(req, env)) {
     // The page's own boot script sends the browser to the form, so opening the
     // deployment lands on it instead of on a half-drawn window.
@@ -384,6 +393,17 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   const callerKeyAction = /^\/api\/caller-keys\/([a-z-]+)$/.exec(path);
   if (req.method === "POST" && callerKeyAction) {
     return keyAction(callerKeyAction[1], req, env, catalog, admin);
+  }
+  if (path === "/statusline") {
+    return statuslineRoute(req, url, (limit) => recentRows(env, limit));
+  }
+  if (path === "/v1/magpie/keys" || path.startsWith("/v1/magpie/keys/")) {
+    const id = path.startsWith("/v1/magpie/keys/") ? decodeURIComponent(path.slice("/v1/magpie/keys/".length)) : "";
+    if (req.method === "DELETE") return revokeKeyRoute(env, id, catalog.storedKeys ?? [], admin);
+    return issueKeyRoute(env, req, caller, catalog.storedKeys ?? [], admin);
+  }
+  if (path === "/api/search") {
+    return searchRoute(env, req, url, admin);
   }
   if (path === "/api/artifacts") {
     return artifactsRoute(env, req, url, admin);
@@ -704,6 +724,8 @@ async function writeKey(req: Request, env: Env, catalog: { keys: GatewayKey[] },
  * to sign in with, and its gateway key is what admits it.
  */
 export function needsLogin(path: string): boolean {
+  // The status line belongs to the agent that asks, with its own key.
+  if (path === "/statusline") return false;
   if (path.startsWith("/api/")) return true;
   if (path === "/mcp" || path.startsWith("/mcp/")) return true;
   if (path.startsWith("/v1/magpie/")) return true;

@@ -8,6 +8,7 @@
  */
 import { json, readJson } from "./http.js";
 import { addNote, searchNotes } from "./memoryapi.js";
+import { search } from "./searchapi.js";
 import type { Catalog } from "./gateway.js";
 import type { Env } from "./types.js";
 
@@ -42,6 +43,11 @@ export async function mcpHub(env: Env, req: Request, catalog: Catalog, caller: H
             inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
           },
           {
+            name: "web_search",
+            description: "Search the web, when this deployment has a search API set up",
+            inputSchema: { type: "object", properties: { query: { type: "string" }, count: { type: "number" } }, required: ["query"] },
+          },
+          {
             name: "magpie_models",
             description: "The models this gateway serves, as provider/model",
             inputSchema: { type: "object", properties: { provider: { type: "string" } } },
@@ -73,6 +79,12 @@ export async function mcpHub(env: Env, req: Request, catalog: Catalog, caller: H
           const tags = Array.isArray(args["tags"]) ? args["tags"].filter((tag): tag is string => typeof tag === "string") : [];
           const note = await addNote(env.store, text, tags, "agent", env.now());
           return answer({ content: [{ type: "text", text: `remembered (${note.id})` }] });
+        }
+        case "web_search": {
+          const found = await search(env, String(args["query"] ?? ""), Number(args["count"] ?? 5) || 5);
+          if (!found.ok) return answer({ content: [{ type: "text", text: found.why ?? "no search" }], isError: true });
+          const text = found.hits.map((hit) => `- ${hit.title}\n  ${hit.url}\n  ${hit.snippet}`).join("\n");
+          return answer({ content: [{ type: "text", text: text || "nothing found" }] });
         }
         case "magpie_models": {
           const only = typeof args["provider"] === "string" ? args["provider"] : "";

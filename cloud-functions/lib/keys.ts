@@ -121,6 +121,7 @@ export function storedKeys(value: unknown): GatewayKey[] {
       // switch existed is not one the operator switched off.
       admin: typeof key.admin === "boolean" ? key.admin : undefined,
       budget: key.budget && typeof key.budget === "object" ? key.budget : undefined,
+      expiresAt: typeof key.expiresAt === "number" ? key.expiresAt : undefined,
       used: typeof key.used === "number" ? key.used : 0,
       createdAt: key.createdAt,
     });
@@ -162,6 +163,9 @@ export function checkKey(
   const match = keys.find((key) => key.token === token);
   if (!match) return { ok: false, status: 401, message: "that key is not one this gateway knows" };
   if (!match.enabled) return { ok: false, status: 403, message: "that key is switched off" };
+  if (match.expiresAt !== undefined && match.expiresAt <= Date.now()) {
+    return { ok: false, status: 401, message: `that key expired at ${new Date(match.expiresAt).toISOString()}` };
+  }
   if (match.maxRequests && (match.used ?? 0) >= match.maxRequests) {
     return { ok: false, status: 429, message: `that key has used its ${match.maxRequests} requests` };
   }

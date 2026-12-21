@@ -115,6 +115,8 @@ export interface GatewayKey {
   admin?: boolean;
   /** What it may use in a window, from `lib/budget.ts`. */
   budget?: { tokens?: number; cost?: number; windowMs?: number };
+  /** When an issued key stops working (epoch ms); absent for one that never expires. */
+  expiresAt?: number;
   /** Total requests allowed; 0 means unlimited. */
   maxRequests?: number;
   used?: number;

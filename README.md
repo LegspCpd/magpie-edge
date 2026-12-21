@@ -30,8 +30,15 @@ cloud-functions/[[default]].ts        one function, every route
 
 ```sh
 npm ci
-npm run check          # typecheck + 160 tests + build, about a minute
+npm run check          # typecheck + static audit + 177 tests + build, about a minute
+npm run dev            # the deployment on http://127.0.0.1:3426, the way the platform runs it
 ```
+
+`npm run dev` builds nothing: run `npm run build` first, then `npm run dev` with
+the same variables a deployment gets (`MAGPIE_KEYS`, `MAGPIE_ADMIN_USER`,
+`MAGPIE_ADMIN_PASSWORD`, …). It serves `edge/dist/public` in front and the
+function behind it, exactly as the platform does, so `/login` and the pages work
+on loopback.
 
 To run it on EdgeOne: a project at this repository's root (it reads
 `edgeone.json` and `cloud-functions/`), the build command `npm run build`, the

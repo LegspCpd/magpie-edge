@@ -23,6 +23,7 @@ import { sessionOf } from "./conversations.js";
 import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKey, Protocol } from "./types.js";
 import { keyAllows, keyID } from "./keys.js";
 import { budgetVerdict } from "./budget.js";
+import { loadPin, pinFirst, pinFor, pinsKept, savePin } from "./affinity.js";
 import { loadSettings } from "./ui.js";
 import { exportSpan, exporterOf } from "./otlp.js";
 import { refreshAccounts } from "./vendors/accounts.js";
@@ -124,7 +125,11 @@ export async function handleCompletion(
   const rests = await loadRests(env.store, started);
   const mode = resolved.group?.routing ?? "order";
   const cursor = mode === "rotate" ? await nextCursor(env.store, resolved.targets.length) : 0;
-  const targets = order(resolved.targets, mode, rests, { cursor });
+  // A conversation the gateway answered before goes back to the same model
+  // while the pin holds: the vendor's cache and the continuity are worth more
+  // than a fresh pick.
+  const pin = pinsKept(env.store) ? await loadPin(env, session, started) : undefined;
+  const targets = pinFirst(order(resolved.targets, mode, rests, { cursor }), pin);
 
   let lastFailure: { status: number; message: string; kind: FailureKind } | undefined;
   let attemptNo = 0;
@@ -145,12 +150,16 @@ export async function handleCompletion(
       const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session);
 
     if (outcome.ok) {
+      // The model that answered this turn answers the next one, while the
+      // group's `stays` says the pin holds.
       attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, millis: env.now() - attemptStart, keyId: key.id });
       // A stream writes its own row when it ends, with the usage the vendor
       // reported; a whole reply has its usage already.
       if (outcome.usageKnown) {
         await record(env, caller, target, outcome.status, started, attempts, outcome.usage, session);
       }
+      const until = pinFor(resolved.group, started);
+      if (until !== undefined) await savePin(env, session, target, until);
       return outcome.response;
     }
 

@@ -311,9 +311,11 @@ export const UI_SERVED: readonly string[] = [
   "library/mcp",
   "library/skills",
   "artifacts",
+  "search",
   "memory",
   "memory/remove",
   "artifacts",
+  "search",
   "davsync",
 ];
 

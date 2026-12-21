@@ -137,7 +137,9 @@ skipped by `paths-ignore` for exactly these paths, because a change that
 touches no Go file cannot break the original. A change anywhere else still
 runs it.
 
-Locally, `npm run check` is the same minute: typecheck, tests, build.
+Locally, `npm run check` is the same minute: typecheck, static audit, tests,
+build. `npm run dev` then serves the deployment on `http://127.0.0.1:3426` the
+way the platform does — `edge/dist/public` in front, the function behind it.
 
 ## Deploying the way the platform does it
 
