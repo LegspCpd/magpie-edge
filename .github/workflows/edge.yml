@@ -1,0 +1,107 @@
+name: Edge backend
+
+# The build check for the TypeScript backend that runs on EdgeOne Makers.
+# It is the only gate that matters for this half of the repository, so it runs
+# on every push and pull request that touches it, and on demand.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "cloud-functions/**"
+      - "tests/**"
+      - "edge/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - "vitest.config.ts"
+      - "edgeone.json"
+      - ".github/workflows/edge.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: edge-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # EdgeOne's Cloud Function runtime is Node 20; 22 is the next LTS and the
+      # local development default.
+      matrix:
+        node: ["20", "22"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build (UI + function bundle, with its guards)
+        run: npm run build
+
+  contract:
+    name: EdgeOne contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+
+      # The platform finds routes by file: `cloud-functions/[[default]].ts` is
+      # the catch-all, and it is only a route because it exports a handler.
+      - name: Catch-all route exports onRequest
+        run: |
+          test -f 'cloud-functions/[[default]].ts'
+          grep -q 'export async function onRequest' 'cloud-functions/[[default]].ts'
+          grep -q 'export default onRequest' 'cloud-functions/[[default]].ts'
+
+      # A project-level config the platform reads: the function's time limit,
+      # the static output, and no-store on the API.
+      - name: edgeone.json says what the deployment needs
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const c = JSON.parse(fs.readFileSync("edgeone.json", "utf8"));
+            const fail = (m) => { console.error(m); process.exit(1); };
+            if (!c.buildCommand) fail("edgeone.json: no buildCommand");
+            if (!c.outputFolder) fail("edgeone.json: no outputFolder");
+            const max = c.cloudFunctions?.nodejs?.maxDuration;
+            if (!(max >= 10 && max <= 120)) fail("edgeone.json: maxDuration must be 10-120 (got " + max + ")");
+            console.log("edgeone.json ok: maxDuration=" + max);
+          '
+
+      # A Cloud Function gets 6 MB of request body and a 120 s turn. A limit
+      # this backend relies on is written down where the code reads it.
+      - name: Limits the backend relies on are documented
+        run: |
+          grep -q '6 MB' edge/README.md
+          grep -q '120' edge/README.md
+
+      # The UI the gateway serves is the Go app's own assets: if they move, the
+      # build's copy must move with them rather than ship an empty site.
+      - name: UI assets reach the output
+        run: |
+          test -f edge/dist/public/index.html
+          test -f edge/dist/public/app.js

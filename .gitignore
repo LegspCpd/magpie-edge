@@ -15,3 +15,8 @@
 /internal/conptypair/amd64/
 /internal/conptypair/arm64/
 /.amp/portals/*
+
+# the EdgeOne backend: dependencies and build output
+/node_modules/
+/edge/dist/
+/.vitest/

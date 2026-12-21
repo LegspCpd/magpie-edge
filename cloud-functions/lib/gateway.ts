@@ -1,0 +1,642 @@
+/**
+ * The request pipeline, in named stages.
+ *
+ * The Go gateway does this in one 4,559-line function (`serve` in
+ * `internal/gateway/gateway.go`). The same work is here as
+ *
+ *   read → parse → resolve → plan → attempt → relay → record
+ *
+ * so each stage can be tested on its own and a new protocol costs a reader
+ * and a writer in `ir.ts` rather than a branch in the middle of the chain.
+ */
+import { parseAnthropicRequest, buildAnthropicRequest, parseAnthropicResponse, buildAnthropicResponse, readAnthropicStream, writeAnthropicStream } from "./anthropic.js";
+import { parseChatRequest, buildChatRequest, parseChatResponse, buildChatResponse, readChatStream, writeChatStream } from "./chat.js";
+import { parseGeminiRequest, buildGeminiRequest, parseGeminiResponse, buildGeminiResponse, readGeminiStream, writeGeminiStream } from "./gemini.js";
+import { parseResponsesRequest, buildResponsesRequest, parseResponsesResponse, buildResponsesResponse, readResponsesStream, writeResponsesStream } from "./responses.js";
+import { readJson, sseEvents, SSE_HEADERS, errorResponse, readableFrom } from "./http.js";
+import type { IrRequest, IrResponse, IrStreamEvent, IrUsage } from "./ir.js";
+import { addUsage } from "./ir.js";
+import { protocolFor, resolveModel, targetRef, type Target } from "./model.js";
+import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
+import { newRecordId, recentRows, recordUsage } from "./usage.js";
+import { sessionOf } from "./conversations.js";
+import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKey, Protocol } from "./types.js";
+import { keyAllows, keyID } from "./keys.js";
+import { budgetVerdict } from "./budget.js";
+import { loadSettings } from "./ui.js";
+import { exportSpan, exporterOf } from "./otlp.js";
+import { refreshAccounts } from "./vendors/accounts.js";
+import { BUILTINS, activeHooks, allowWords, ruleWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
+
+/** Everything a request needs from the deployment, loaded once per request. */
+export interface Catalog {
+  providers: Provider[];
+  groups: Group[];
+  keys: GatewayKey[];
+  /** The vendor plugins the operator switched off, for the renewal path. */
+  pluginsOff?: Record<string, boolean>;
+  /** False when that map could not be read. */
+  pluginsOffKnown?: boolean;
+}
+
+export interface Caller {
+  token: string;
+  agent: string;
+  key?: GatewayKey;
+  anonymous: boolean;
+}
+
+const STREAM_TIMEOUT_MS = 110_000;
+const WHOLE_TIMEOUT_MS = 100_000;
+
+export async function handleCompletion(
+  req: Request,
+  env: Env,
+  from: Protocol,
+  catalogIn: Catalog,
+  caller: Caller,
+): Promise<Response> {
+  let catalog: Catalog = catalogIn;
+  const started = env.now();
+  const body = await readJson(req);
+  if (!body.ok) return errorResponse(from, body.status, body.message);
+  // The conversation the agent says this turn belongs to, when it says one.
+  const session = sessionOf(req.headers, body.value);
+
+  let ir: IrRequest;
+  try {
+    ir = parse(from, body.value);
+  } catch (e) {
+    return errorResponse(from, 400, `could not read the ${from} request: ${(e as Error).message}`);
+  }
+  if (!ir.model) return errorResponse(from, 400, "the request names no model");
+
+  if (!keyAllows(caller, ir.model)) {
+    // A key limited to some models is checked once the ref is known.
+    return errorResponse(from, 403, `this key may not use ${ir.model}`, "permission_error");
+  }
+
+  // A key held to a budget is checked against what it has used, before this
+  // request goes out (as magpie's budget point does).
+  const budget = await budgetVerdict(env, caller.key, (limit) => recentRows(env, limit));
+  if (!budget.ok) {
+    return errorResponse(from, 429, budget.why ?? "this key has used its budget", "rate_limit_error");
+  }
+
+  // A sign-in about to expire is renewed here, on the path that uses it — and
+  // before the model is resolved, so the candidate carries the new token
+  // rather than the one the vendor just refused.
+  // An unreadable settings file leaves the switches unknown, and an unknown
+  // switch is never "nothing is off": no sign-in is renewed until it is read.
+  const refreshed =
+    catalog.pluginsOffKnown === false
+      ? { saved: 0, errors: [] as string[] }
+      : await refreshAccounts(env.store, env, catalog.pluginsOff ?? {}).catch(() => ({ saved: 0, errors: [] as string[] }));
+  if (refreshed.saved > 0) {
+    const again = await import("./config.js").then((module) => module.loadCatalog(env)).catch(() => undefined);
+    if (again) catalog = again;
+  }
+  const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
+
+  // A plugin that rewrites the request runs once, before any candidate sees
+  // it, and its placeholders are put back in whatever answer comes out. A
+  // model routed only to providers the operator listed as unmasked goes out
+  // as it came.
+  const pluginContext: PluginContext = { masks: new Map(), allow: [], rules: [] };
+  let replyHooks: PluginHooks[] = [];
+  try {
+    const settings = await loadSettings(env);
+    const routes = Array.isArray(settings["redactRoutes"]) ? (settings["redactRoutes"] as string[]) : [];
+    const unmasked = resolved.targets.length > 0 && resolved.targets.every((target) => routes.includes(target.provider.id));
+    replyHooks = unmasked ? [] : activeHooks(BUILTINS, settings);
+    pluginContext.allow = allowWords(settings);
+    pluginContext.rules = ruleWords(settings);
+    if (replyHooks.length > 0) ir = runBeforeRequest(replyHooks, ir, pluginContext);
+  } catch {
+    // A settings file that cannot be read means the defaults, never "run the
+    // plugin anyway".
+    replyHooks = [];
+  }
+
+  if (resolved.targets.length === 0) return errorResponse(from, 404, resolved.error ?? `no provider serves ${ir.model}`);
+
+  const attempts: Attempt[] = [];
+  const rests = await loadRests(env.store, started);
+  const mode = resolved.group?.routing ?? "order";
+  const cursor = mode === "rotate" ? await nextCursor(env.store, resolved.targets.length) : 0;
+  const targets = order(resolved.targets, mode, rests, { cursor });
+
+  let lastFailure: { status: number; message: string; kind: FailureKind } | undefined;
+  let attemptNo = 0;
+
+  for (const target of targets) {
+    // A provider with several keys is asked on each in turn: one that answers
+    // 401 or 429 rests that key alone, and the next request starts on another.
+    // A resting key is tried after the free ones — and still tried when it is
+    // the only one left: a rest is an ordering signal, not a refusal to ever
+    // ask the vendor again (the vendor itself is the better judge).
+    const allKeys = keysOf(target.provider);
+    const freeKeys = allKeys.filter((key) => !isResting(rests, target.provider.id, key));
+    const attemptKeys = freeKeys.length > 0 ? freeKeys : allKeys;
+    for (const key of attemptKeys) {
+      attemptNo += 1;
+      const attemptStart = env.now();
+      const upstreamProtocol = protocolFor(target);
+      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session);
+
+    if (outcome.ok) {
+      attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, millis: env.now() - attemptStart, keyId: key.id });
+      // A stream writes its own row when it ends, with the usage the vendor
+      // reported; a whole reply has its usage already.
+      if (outcome.usageKnown) {
+        await record(env, caller, target, outcome.status, started, attempts, outcome.usage, session);
+      }
+      return outcome.response;
+    }
+
+      attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, error: outcome.message, millis: env.now() - attemptStart, keyId: key.id });
+      lastFailure = { status: outcome.status, message: outcome.message, kind: outcome.kind };
+
+      if (outcome.clientFault) {
+        // A 4xx the vendor blamed on the request itself: no other candidate
+        // would take it either, and resting anything would be a lie.
+        await record(env, caller, undefined, outcome.status, started, attempts, undefined, session);
+        return errorResponse(from, outcome.status, outcome.message, "invalid_request_error");
+      }
+
+      const rest = restUntil(outcome.kind, { retryAfterHeader: outcome.retryAfter, now: env.now(), attempt: attemptNo });
+      if (rest.until > env.now()) await markRest(env.store, target, outcome.kind, rest.why, rest.until, env.now(), key);
+      if (!canFailOver(outcome.kind)) break;
+    }
+  }
+
+  await record(env, caller, undefined, lastFailure?.status ?? 502, started, attempts, undefined, session);
+  return errorResponse(from, lastFailure?.status ?? 502, lastFailure?.message || "every candidate refused the request", "upstream_error");
+}
+
+type Outcome =
+  | { ok: true; response: Response; status: number; usageKnown: boolean; usage?: IrUsage }
+  | { ok: false; status: number; message: string; kind: FailureKind; retryAfter?: string | null; clientFault?: boolean };
+
+async function attemptOnce(
+  clientReq: Request,
+  env: Env,
+  from: Protocol,
+  to: Protocol,
+  ir: IrRequest,
+  asked: string,
+  rawBody: Uint8Array,
+  target: Target,
+  caller: Caller,
+  attempts: Attempt[],
+  replyHooks: PluginHooks[],
+  pluginContext: PluginContext,
+  started: number,
+  key: ProviderKey | undefined,
+  session: string,
+): Promise<Outcome> {
+  const base = upstreamURL(target, to);
+  if (!base) return { ok: false, status: 502, message: `provider ${target.provider.id} has no base URL for ${to}`, kind: "bad_request" };
+  const url = ir.stream ? streamingURL(base, to) : base;
+
+  // A rewritten body goes through the representation. Two things force that:
+  // the client's protocol differs from the vendor's, or a plugin (masking,
+  // say) changed the request — sending the client's own bytes would undo it.
+  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0;
+  const payload = mustTranslate
+    ? new TextEncoder().encode(JSON.stringify(build(from, to, ir, target.model)))
+    : renameModel(rawBody, asked, target.model);
+  const headers = upstreamHeaders(clientReq, target, to, ir.stream, key?.key);
+
+  const timeout = AbortSignal.timeout(ir.stream ? STREAM_TIMEOUT_MS : WHOLE_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await env.upstream(url, { method: "POST", headers, body: payload as unknown as BodyInit, signal: timeout });
+  } catch (e) {
+    const message = (e as Error).message || "could not reach the provider";
+    const timedOut = /timeout|abort/i.test(message);
+    return { ok: false, status: timedOut ? 504 : 502, message: `${target.provider.id}: ${message}`, kind: timedOut ? "timeout" : "network" };
+  }
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    const kind = classify(res.status, text);
+    const message = upstreamMessage(text) || `${target.provider.id} answered ${res.status}`;
+    return {
+      ok: false,
+      status: res.status,
+      message,
+      kind,
+      retryAfter: res.headers.get("retry-after"),
+      clientFault: kind === "bad_request",
+    };
+  }
+
+  const headersOut = {
+    "x-magpie-provider": target.provider.id,
+    "x-magpie-model": target.model,
+  };
+
+  if (!ir.stream) {
+    const json = (await res.json().catch(() => undefined)) as unknown;
+    if (json === undefined) return { ok: false, status: 502, message: `${target.provider.id} answered no JSON`, kind: "server_error" };
+    const parsed = parseResponse(mustTranslate ? to : from, json);
+    const usage = parsed.usage;
+    if (!mustTranslate) {
+      return {
+        ok: true,
+        status: 200,
+        usageKnown: true,
+        usage,
+        response: new Response(JSON.stringify(json), {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headersOut },
+        }),
+      };
+    }
+    const clientBody = responseFor(from, restore(parsed, replyHooks, pluginContext), ir.model);
+    return {
+      ok: true,
+      status: 200,
+      usageKnown: true,
+      usage,
+      response: new Response(JSON.stringify(clientBody), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headersOut },
+      }),
+    };
+  }
+
+  if (!res.body) return { ok: false, status: 502, message: `${target.provider.id} answered no stream`, kind: "server_error" };
+
+  if (!mustTranslate) {
+    // The vendor's own bytes, as the Go gateway relays them: nothing a
+    // translation could lose. One row is written when the stream ends.
+    const [toClient, toLedger] = res.body.tee();
+    const recordStream = (async () => {
+      let usage: IrUsage = {};
+      try {
+        for await (const event of readStream(to, sseEvents(toLedger), target.model)) {
+          if (event.type === "usage") usage = addUsage(usage, event.usage);
+        }
+      } catch {
+        // A stream cut short keeps what it counted.
+      }
+      await record(env, caller, target, 200, started, attempts, usage, session);
+    })();
+    void recordStream;
+    return {
+      ok: true,
+      status: 200,
+      usageKnown: false,
+      response: new Response(toClient, { status: 200, headers: { ...SSE_HEADERS, ...headersOut } }),
+    };
+  }
+
+  let usage: IrUsage = {};
+  const translated = restoreEvents(readStream(to, sseEvents(res.body), target.model), replyHooks, pluginContext, (event) => {
+    if (event.type === "usage") usage = addUsage(usage, event.usage);
+  });
+  const out = writeStream(from, translated, ir.model, `${target.provider.id}-${Date.now().toString(36)}`);
+  const bodyStream = readableFrom(async (controller) => {
+    try {
+      for await (const chunk of out) controller.enqueue(chunk);
+    } finally {
+      controller.close();
+      await record(env, caller, target, 200, started, attempts, usage, session);
+    }
+  });
+  return {
+    ok: true,
+    status: 200,
+    usageKnown: false,
+    response: new Response(bodyStream, { status: 200, headers: { ...SSE_HEADERS, ...headersOut } }),
+  };
+}
+
+/**
+ * The asked model replaced by the one the provider serves, in the client's own
+ * bytes: every other field stays exactly as the agent sent it. A Chat request
+ * for `deepseek/deepseek-v4-pro` reaches DeepSeek naming `deepseek-v4-pro`.
+ */
+export function renameModel(raw: Uint8Array, asked: string, native: string): Uint8Array {
+  if (asked === native) return raw;
+  let text: string;
+  try {
+    text = new TextDecoder().decode(raw);
+  } catch {
+    return raw;
+  }
+  const escaped = JSON.stringify(asked).slice(1, -1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (escaped.length === 0) return raw;
+  const pattern = new RegExp(`("model"\\s*:\\s*")${escaped}(")`);
+  if (!pattern.test(text)) {
+    // Not a flat "model" field: fall back to the parsed document, which still
+    // keeps every field even if it reorders them.
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (typeof parsed.model === "string") {
+        parsed.model = native;
+        return new TextEncoder().encode(JSON.stringify(parsed));
+      }
+    } catch {
+      return raw;
+    }
+    return raw;
+  }
+  return new TextEncoder().encode(text.replace(pattern, `$1${native}$2`));
+}
+
+/** A whole reply with a plugin's placeholders put back. */
+function restore(parsed: IrResponse, hooks: PluginHooks[], ctx: PluginContext): IrResponse {
+  if (hooks.length === 0 || ctx.masks.size === 0) return parsed;
+  return {
+    ...parsed,
+    text: runAfterReply(hooks, parsed.text, ctx),
+    reasoning: runAfterReply(hooks, parsed.reasoning, ctx),
+    toolCalls: parsed.toolCalls.map((call) => ({ ...call, arguments: runAfterReply(hooks, call.arguments, ctx) })),
+  };
+}
+
+/**
+ * Puts back what a plugin masked, as the reply streams.
+ *
+ * A placeholder can be split across two deltas (`«magpie:` then `1»`), so a
+ * tail that could still become one is held back and written with the text
+ * that completes it, and whatever is left is flushed at the end.
+ */
+export async function* restoreEvents(
+  events: AsyncIterable<IrStreamEvent>,
+  hooks: PluginHooks[],
+  ctx: PluginContext,
+  observe: (event: IrStreamEvent) => void = () => {},
+): AsyncGenerator<IrStreamEvent> {
+  if (hooks.length === 0 || ctx.masks.size === 0) {
+    for await (const event of events) {
+      observe(event);
+      yield event;
+    }
+    return;
+  }
+  const longest = Math.max(...[...ctx.masks.keys()].map((placeholder) => placeholder.length), 0);
+  // One pass, one buffer per field: a placeholder's halves arrive as two
+  // deltas of the same field, and each field is flushed when the stream ends.
+  const held: Record<"text" | "reasoning", string> = { text: "", reasoning: "" };
+  for await (const event of events) {
+    observe(event);
+    if (event.type === "tool_args") {
+      yield { ...event, delta: runAfterReply(hooks, event.delta, ctx) };
+      continue;
+    }
+    if (event.type !== "text" && event.type !== "reasoning") {
+      // A usage or ping event can arrive in the middle of a placeholder (a
+      // Chat upstream that counts per chunk): it passes without flushing.
+      // Anything that ends the turn or starts another block flushes first, so
+      // no text is written past the finish or into the next block.
+      const boundary = event.type !== "usage" && event.type !== "ping" && event.type !== "start";
+      if (boundary) {
+        for (const field of ["text", "reasoning"] as const) {
+          if (!held[field]) continue;
+          yield { type: field, text: runAfterReply(hooks, held[field], ctx) } as IrStreamEvent;
+          held[field] = "";
+        }
+      }
+      yield event;
+      continue;
+    }
+    const field = event.type;
+    held[field] += event.text;
+    const cut = safeCut(held[field], longest);
+    if (cut <= 0) continue;
+    const ready = held[field].slice(0, cut);
+    held[field] = held[field].slice(cut);
+    yield { type: field, text: runAfterReply(hooks, ready, ctx) } as IrStreamEvent;
+  }
+  for (const field of ["text", "reasoning"] as const) {
+    if (held[field]) yield { type: field, text: runAfterReply(hooks, held[field], ctx) } as IrStreamEvent;
+  }
+}
+
+/** How much of `text` is safe to write now: everything but a possible placeholder prefix. */
+function safeCut(text: string, longest: number): number {
+  const open = text.lastIndexOf("«");
+  if (open < 0) return text.length;
+  const tail = text.slice(open);
+  if (tail.length <= longest) return open;
+  return text.length;
+}
+
+async function record(
+  env: Env,
+  caller: Caller,
+  target: Target | undefined,
+  status: number,
+  started: number,
+  attempts: Attempt[],
+  usage?: IrUsage,
+  session?: string,
+): Promise<void> {
+  const row = {
+    id: newRecordId(started),
+    at: started,
+    agent: caller.agent,
+    provider: target?.provider.id ?? attempts[attempts.length - 1]?.provider ?? "",
+    model: target?.model ?? attempts[attempts.length - 1]?.model ?? "",
+    status,
+    millis: env.now() - started,
+    inTokens: usage?.input ?? 0,
+    outTokens: usage?.output ?? 0,
+    cacheReadTokens: usage?.cacheRead ?? 0,
+    cacheWriteTokens: usage?.cacheWrite ?? 0,
+    reasoningTokens: usage?.reasoning ?? 0,
+    keyId: target?.provider.id,
+    // The gateway key that asked: a budget is held against this, never against
+    // the provider's own key.
+    callerKeyId: caller.key?.id,
+    attempts,
+    // The conversation the agent named: the sessions page is grouped from the
+    // ledger, so one row is the whole record of the turn (and two requests at
+    // once cannot lose each other's).
+    session,
+  };
+  await recordUsage(env, row);
+  // A collector the operator named gets the span, and the reply does not wait
+  // for it: a slow collector must not hold a turn.
+  try {
+    const endpoint = exporterOf(env, (await loadSettings(env)) as Record<string, unknown>);
+    if (endpoint) {
+      const span = exportSpan(env, endpoint, row);
+      // The platform keeps the work alive when it offers to; otherwise the
+      // export is what it is — best effort.
+      if (env.waitUntil) env.waitUntil(span);
+      else void span;
+    }
+  } catch {
+    // A settings file that cannot be read means no export, not a failed turn.
+  }
+}
+
+/** The keys a provider may be asked on: its list, or the one it was saved with. */
+export function keysOf(provider: Provider): ProviderKey[] {
+  if (provider.keys && provider.keys.length > 0) return provider.keys;
+  // The id never carries key material: the same hash the rest bookkeeping and
+  // the ledger use.
+  return provider.key ? [{ id: keyID(provider.key), key: provider.key }] : [{ id: "nokey", key: "" }];
+}
+
+/** Whether this key answered too recently to be asked again. */
+function isResting(rests: { until: Map<string, { until: number }> }, providerID: string, key: ProviderKey): boolean {
+  const entry = rests.until.get(`${providerID}:${key.id}`) ?? rests.until.get(providerID);
+  return entry !== undefined && entry.until > Date.now();
+}
+
+export function parse(protocol: Protocol, body: unknown): IrRequest {
+  switch (protocol) {
+    case "chat":
+      return parseChatRequest(body);
+    case "responses":
+      return parseResponsesRequest(body);
+    case "anthropic":
+      return parseAnthropicRequest(body);
+    case "gemini":
+      return parseGeminiRequest(body);
+  }
+}
+
+function build(from: Protocol, to: Protocol, ir: IrRequest, model: string): unknown {
+  void from;
+  switch (to) {
+    case "chat":
+      return buildChatRequest(ir, model);
+    case "responses":
+      return buildResponsesRequest(ir, model);
+    case "anthropic":
+      return buildAnthropicRequest(ir, model);
+    case "gemini":
+      return buildGeminiRequest(ir, model);
+  }
+}
+
+function parseResponse(protocol: Protocol, body: unknown): IrResponse {
+  switch (protocol) {
+    case "chat":
+      return parseChatResponse(body);
+    case "responses":
+      return parseResponsesResponse(body);
+    case "anthropic":
+      return parseAnthropicResponse(body);
+    case "gemini":
+      return parseGeminiResponse(body);
+  }
+}
+
+function responseFor(protocol: Protocol, ir: IrResponse, model: string): unknown {
+  switch (protocol) {
+    case "chat":
+      return buildChatResponse(ir, model);
+    case "responses":
+      return buildResponsesResponse(ir, model);
+    case "anthropic":
+      return buildAnthropicResponse(ir, model);
+    case "gemini":
+      return buildGeminiResponse(ir, model);
+  }
+}
+
+function readStream(protocol: Protocol, events: AsyncIterable<{ event?: string; data: string }>, model: string): AsyncGenerator<IrStreamEvent> {
+  switch (protocol) {
+    case "chat":
+      return readChatStream(events, model);
+    case "responses":
+      return readResponsesStream(events, model);
+    case "anthropic":
+      return readAnthropicStream(events, model);
+    case "gemini":
+      return readGeminiStream(events, model);
+  }
+}
+
+function writeStream(protocol: Protocol, events: AsyncIterable<IrStreamEvent>, model: string, id: string): AsyncGenerator<Uint8Array> {
+  switch (protocol) {
+    case "chat":
+      return writeChatStream(events, model, id);
+    case "responses":
+      return writeResponsesStream(events, model, id);
+    case "anthropic":
+      return writeAnthropicStream(events, model, id);
+    case "gemini":
+      return writeGeminiStream(events, model);
+  }
+}
+
+export function upstreamURL(target: Target, protocol: Protocol): string | undefined {
+  const base = (target.provider.base[protocol] ?? "").replace(/\/+$/, "");
+  if (!base) return undefined;
+  switch (protocol) {
+    case "chat":
+      return `${base}/chat/completions`;
+    case "responses":
+      return `${base}/responses`;
+    case "anthropic":
+      return `${base}/messages`;
+    case "gemini":
+      return `${base}/models/${encodeURIComponent(target.model)}:generateContent`;
+  }
+}
+
+export function streamingURL(url: string, protocol: Protocol): string {
+  if (protocol !== "gemini") return url;
+  const base = url.replace(/:generateContent$/, "");
+  return `${base}:streamGenerateContent?alt=sse`;
+}
+
+function upstreamHeaders(clientReq: Request, target: Target, protocol: Protocol, stream: boolean, override?: string): Headers {
+  const headers = new Headers({ "content-type": "application/json", accept: stream ? "text/event-stream" : "application/json" });
+  const key = override ?? target.provider.key;
+  const auth = target.provider.auth ?? defaultAuth(protocol);
+  if (key) {
+    if (auth === "bearer") headers.set("authorization", `Bearer ${key}`);
+    else if (auth === "x-api-key") headers.set("x-api-key", key);
+    else if (auth === "x-goog-api-key") headers.set("x-goog-api-key", key);
+  }
+  if (protocol === "anthropic") {
+    headers.set("anthropic-version", clientReq.headers.get("anthropic-version") ?? "2023-06-01");
+    // A client's beta list is the vendor's business, not ours to guess.
+    const beta = clientReq.headers.get("anthropic-beta");
+    if (beta) headers.set("anthropic-beta", beta);
+  }
+  for (const [name, value] of Object.entries(target.provider.headers ?? {})) headers.set(name, value);
+  headers.set("user-agent", clientReq.headers.get("user-agent") ?? "magpie-edge");
+  return headers;
+}
+
+function defaultAuth(protocol: Protocol): Provider["auth"] {
+  switch (protocol) {
+    case "anthropic":
+      return "x-api-key";
+    case "gemini":
+      return "x-goog-api-key";
+    default:
+      return "bearer";
+  }
+}
+
+function upstreamMessage(text: string): string | undefined {
+  if (!text) return undefined;
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const error = parsed.error as Record<string, unknown> | string | undefined;
+    if (typeof error === "string") return error;
+    if (error && typeof error === "object") {
+      const message = error.message;
+      if (typeof message === "string" && message) return message;
+    }
+    const message = parsed.message;
+    if (typeof message === "string" && message) return message;
+  } catch {
+    // Not JSON: the vendor's words are still the most useful thing to say.
+  }
+  return text.slice(0, 400);
+}
+
+export { targetRef, resolveModel };

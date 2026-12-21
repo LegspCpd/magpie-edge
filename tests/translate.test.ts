@@ -1,0 +1,156 @@
+/**
+ * The representation's readers and writers, one pair per protocol.
+ *
+ * A wrong translation is a wrong answer to the user, so each of these checks
+ * the fields Claude Code, Codex and Gemini CLI actually send, not a sample
+ * that only looks like them.
+ */
+import { describe, expect, it } from "vitest";
+import { buildAnthropicRequest, parseAnthropicResponse } from "../cloud-functions/lib/anthropic.js";
+import { buildChatResponse, parseChatRequest, parseChatResponse } from "../cloud-functions/lib/chat.js";
+import { buildGeminiRequest, buildGeminiResponse, parseGeminiResponse } from "../cloud-functions/lib/gemini.js";
+import { buildResponsesRequest, parseResponsesRequest } from "../cloud-functions/lib/responses.js";
+import { finishWord } from "../cloud-functions/lib/ir.js";
+
+describe("requests", () => {
+  it("reads Claude Code's Messages body", () => {
+    const ir = parseChatRequest({
+      model: "openai/gpt-5.2",
+      messages: [
+        { role: "system", content: "sys" },
+        { role: "user", content: [{ type: "text", text: "hi" }] },
+        { role: "assistant", content: "let me look", tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"p":"a"}' } }] },
+        { role: "tool", tool_call_id: "c1", content: "file body" },
+      ],
+      tools: [{ type: "function", function: { name: "read", description: "read a file", parameters: { type: "object" } } }],
+      max_tokens: 512,
+      stream: true,
+    });
+
+    expect(ir.system).toEqual(["sys"]);
+    expect(ir.messages[0]?.parts[0]).toEqual({ type: "text", text: "hi" });
+    expect(ir.messages[1]?.parts.some((p) => p.type === "tool_call")).toBe(true);
+    expect(ir.messages[2]?.parts[0]).toMatchObject({ type: "tool_result", toolCallId: "c1" });
+    expect(ir.tools[0]?.name).toBe("read");
+    expect(ir.stream).toBe(true);
+  });
+
+  it("writes Anthropic's request with its tool_result in a user turn", () => {
+    const ir = parseChatRequest({
+      model: "m",
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "body" },
+      ],
+      max_tokens: 10,
+    });
+    const body = buildAnthropicRequest(ir, "claude-opus-4-9") as Record<string, any>;
+    expect(body.messages[1].content[0]).toMatchObject({ type: "tool_use", id: "c1", name: "read" });
+    expect(body.messages[2]).toMatchObject({ role: "user" });
+    expect(body.messages[2].content[0]).toMatchObject({ type: "tool_result", tool_use_id: "c1" });
+  });
+
+  it("reads a Responses body's function calls and outputs", () => {
+    const ir = parseResponsesRequest({
+      model: "deepseek/deepseek-v4-pro",
+      instructions: "be brief",
+      input: [
+        { role: "user", content: [{ type: "input_text", text: "hi" }] },
+        { type: "function_call", call_id: "c9", name: "read", arguments: "{}" },
+        { type: "function_call_output", call_id: "c9", output: "body" },
+      ],
+      tools: [{ type: "function", name: "read", parameters: { type: "object" } }],
+      max_output_tokens: 100,
+    });
+    expect(ir.system).toEqual(["be brief"]);
+    expect(ir.messages[1]?.parts[0]).toMatchObject({ type: "tool_call", id: "c9" });
+    expect(ir.messages[2]?.parts[0]).toMatchObject({ type: "tool_result", toolCallId: "c9" });
+    expect(buildResponsesRequest(ir, "m") as Record<string, any>).toMatchObject({ model: "m", instructions: "be brief" });
+  });
+
+  it("writes Gemini's request with functionDeclarations", () => {
+    const ir = parseChatRequest({
+      model: "m",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [{ type: "function", function: { name: "read", parameters: { type: "object" } } }],
+    });
+    const body = buildGeminiRequest(ir, "gemini-3-pro") as Record<string, any>;
+    expect(body.contents[0]).toMatchObject({ role: "user" });
+    expect(body.tools[0].functionDeclarations[0].name).toBe("read");
+  });
+});
+
+describe("replies", () => {
+  it("turns Chat's tool call into Anthropic's tool_use", () => {
+    const ir = parseChatResponse({
+      id: "c1",
+      choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "read", arguments: '{"p":"a"}' } }] }, finish_reason: "tool_calls" }],
+      usage: { prompt_tokens: 3, completion_tokens: 4 },
+    });
+    expect(ir.finish).toBe("tool_calls");
+    expect(ir.toolCalls[0]).toMatchObject({ id: "t1", name: "read" });
+  });
+
+  it("keeps token counts apart, cache read beside them", () => {
+    const ir = parseResponsesResponseSafe({
+      id: "r",
+      status: "completed",
+      output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] }],
+      usage: { input_tokens: 30, output_tokens: 5, input_tokens_details: { cached_tokens: 20 }, output_tokens_details: { reasoning_tokens: 2 } },
+    });
+    expect(ir.usage).toMatchObject({ input: 30, output: 5, cacheRead: 20, reasoning: 2 });
+  });
+
+  it("reads Gemini's candidate, thought parts kept as reasoning", () => {
+    const ir = parseGeminiResponse({
+      candidates: [
+        {
+          content: { role: "model", parts: [{ text: "thinking", thought: true }, { text: "answer" }] },
+          finishReason: "STOP",
+        },
+      ],
+      usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 2, thoughtsTokenCount: 3 },
+    });
+    expect(ir.reasoning).toBe("thinking");
+    expect(ir.text).toBe("answer");
+    expect(ir.usage.reasoning).toBe(3);
+  });
+
+  it("spells each protocol's finish its own way", () => {
+    expect(finishWord("anthropic", "tool_calls", true)).toBe("tool_use");
+    expect(finishWord("chat", "length", false)).toBe("length");
+    expect(finishWord("gemini", "content_filter", false)).toBe("SAFETY");
+    expect(finishWord("responses", "length", false)).toBe("incomplete");
+  });
+
+  it("builds a Chat reply from an Anthropic response", () => {
+    const ir = parseAnthropicResponse({
+      id: "msg_1",
+      model: "claude-opus-4-9",
+      content: [{ type: "text", text: "hello" }],
+      stop_reason: "end_turn",
+      usage: { input_tokens: 9, output_tokens: 2 },
+    });
+    const body = buildChatResponse(ir, "claude-opus-4-9") as Record<string, any>;
+    expect(body.choices[0].finish_reason).toBe("stop");
+    expect(body.usage.prompt_tokens).toBe(9);
+  });
+
+  it("builds a Gemini reply from an Anthropic response", () => {
+    const ir = parseAnthropicResponse({
+      content: [{ type: "text", text: "hello" }],
+      stop_reason: "max_tokens",
+      usage: { input_tokens: 1, output_tokens: 2 },
+    });
+    const body = buildGeminiResponse(ir, "gemini-3-pro") as Record<string, any>;
+    expect(body.candidates[0].finishReason).toBe("MAX_TOKENS");
+    expect(body.candidates[0].content.parts[0].text).toBe("hello");
+  });
+});
+
+// Kept beside the test so the import list stays one screen long.
+import { parseResponsesResponse } from "../cloud-functions/lib/responses.js";
+function parseResponsesResponseSafe(body: unknown) {
+  return parseResponsesResponse(body);
+}

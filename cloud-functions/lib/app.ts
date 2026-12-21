@@ -1,0 +1,751 @@
+/**
+ * The routes, and what each one does.
+ *
+ * The Go gateway's table is `internal/gateway/gateway.go` (about 200 handlers,
+ * tray, artifacts, plugins, profiling included). This is the set a serverless
+ * gateway needs: the four wire APIs agents speak, the model list they read,
+ * the reads the web UI makes, and enough of `/api/*` for Providers, Routing
+ * and Usage to work without a local machine behind them.
+ */
+import { loadCatalog } from "./config.js";
+import { handleCompletion, parse, resolveModel } from "./gateway.js";
+import { errorResponse, json, readJson, text } from "./http.js";
+import type { IrUsage } from "./ir.js";
+import { checkKey, type Caller } from "./keys.js";
+import { recentRows, summarise } from "./usage.js";
+import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
+import { BUILTINS, featuresList, pluginState } from "./plugins.js";
+import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugins } from "./vendors/accounts.js";
+import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
+import { groupAction, groupsListRoute } from "./groupsapi.js";
+import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "./usageapi.js";
+import { settingsAction } from "./settingsapi.js";
+import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.js";
+import { maskingRoute } from "./maskingapi.js";
+import { machinePage } from "./emptypages.js";
+import { conversationsRoute } from "./conversations.js";
+import { artifactsRoute, servePage } from "./artifacts.js";
+import { ollamaChat, ollamaShow, ollamaTags, ollamaVersion } from "./ollama.js";
+import { mcpHub } from "./mcphub.js";
+import { memoryMCP, memoryRoute } from "./memoryapi.js";
+import { agentDeleteRoute, agentSyncRoute, librarySyncRoute, sessionSyncRoute } from "./syncapi.js";
+import { accountModels, arrange, balance, keysAction, listModels, providerAction, revealKey } from "./providerapi.js";
+import { loadSettings } from "./ui.js";
+import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
+
+const VERSION = "0.1.0-edge";
+
+/** Paths that write the deployment's documents: they need a store that keeps them. */
+const WRITE_PATHS = [
+  "/api/provider",
+  "/api/providers",
+  "/api/groups",
+  "/api/keys",
+  "/api/caller-keys",
+  "/api/settings",
+  "/api/accounts",
+  "/api/model-price",
+  "/api/usage",
+  "/api/masking",
+  "/api/plugins/builtin",
+  "/api/memory",
+  "/api/sync/",
+  "/api/artifacts",
+  "/api/plugins/off",
+];
+
+export interface AppContext {
+  request: Request;
+  env?: Record<string, string | undefined>;
+  store?: Env["store"];
+  upstream?: typeof fetch;
+  now?: () => number;
+  /** The platform's post-reply hook, passed through to the gateway. */
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+export async function handle(ctx: AppContext): Promise<Response> {
+  const req = ctx.request;
+  const env: Env = {
+    vars: ctx.env ?? {},
+    store: ctx.store ?? missingStore(),
+    upstream: ctx.upstream ?? fetch,
+    now: ctx.now ?? Date.now,
+    waitUntil: ctx.waitUntil,
+  };
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (req.method === "OPTIONS") return preflight();
+
+  try {
+    return await route(req, env, path, url);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return json({ error: { message, type: "internal_error" } }, 500);
+  }
+}
+
+async function route(req: Request, env: Env, path: string, url: URL): Promise<Response> {
+  // Reads anyone may make: the pages agents ask for before they have a model.
+  if (req.method === "GET" && (path === "/" || path === "/v1" || path === "/info")) {
+    return json({
+      name: "magpie",
+      version: VERSION,
+      runtime: "edgeone-cloud-functions",
+      protocols: ["chat", "responses", "anthropic", "gemini"],
+      docs: "https://github.com/LegspCpd/magpie-edge",
+    });
+  }
+  if (req.method === "GET" && (path === "/healthz" || path === "/api/hello")) {
+    return json({ ok: true, name: "magpie", version: VERSION });
+  }
+
+  if (req.method === "GET" && path === "/boot.js") {
+    // The served page loads this before it paints; the Go app generates it
+    // too (internal/gui/api.go's /boot.js). Without it the page has no
+    // `web: true` and runs the desktop paths.
+    return bootstrap(req);
+  }
+
+  const catalog = await loadCatalog(env);
+  // A read is answered from the instance's own memory; only a write needs a
+  // store that keeps it. Two POSTs read and never write (a key's secret, a
+  // masking preview), and they answer as before.
+  // POSTs that only read: a key's secret, a masking preview, a provider's
+  // test or detection, a group's preview or history. None of them writes, so
+  // a deployment with no persistent store answers them as before.
+  const readOnlyPost =
+    path === "/api/caller-keys/copy-key" ||
+    path === "/api/masking/preview" ||
+    path === "/api/provider/test" ||
+    path === "/api/provider/detect" ||
+    path === "/api/provider/models" ||
+    path === "/api/provider/accountmodels" ||
+    path === "/api/provider/balance" ||
+    path === "/api/provider/key" ||
+    path === "/api/groups/preview" ||
+    path === "/api/groups/history" ||
+    path === "/api/groups/found" ||
+    path === "/api/groups/defaults" ||
+    path === "/api/groups/first" ||
+    path === "/api/groups/ofone";
+  const writes =
+    req.method !== "GET" && req.method !== "HEAD" && !readOnlyPost && WRITE_PATHS.some((prefix) => path.startsWith(prefix));
+  if (env.store.persistent === false && writes) {
+    return json(
+      {
+        error: "this deployment has no persistent store bound: set the Blob binding (edge/README.md) before changing providers, groups, keys or settings",
+        code: "no_store",
+      },
+      503,
+    );
+  }
+  const auth = checkKey(req, catalog.keys, {
+    allowAnonymous: env.vars["MAGPIE_ALLOW_ANONYMOUS"] === "1",
+    adminToken: env.vars["MAGPIE_ADMIN_TOKEN"],
+  });
+
+  if (path === "/v1/models" || path === "/models") {
+    // The list is readable without a key: an agent asks for it before its
+    // first turn, and it holds no secret.
+    return json(modelList(catalog.providers, catalog.groups, url));
+  }
+  // A page an agent published, served as itself (the page is the user's own).
+  const pagePath = /^\/a\/([A-Za-z0-9-]+)$/.exec(path);
+  if (req.method === "GET" && pagePath) return servePage(env, pagePath[1]);
+
+  // The Ollama API, for a client that takes a custom endpoint only as one.
+  if (req.method === "GET" && path === "/api/version") return ollamaVersion();
+  if (req.method === "GET" && path === "/api/tags") return ollamaTags(catalog);
+  if (req.method === "POST" && path === "/api/show") {
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: body.message }, body.status);
+    return ollamaShow(catalog, String((body.value as Record<string, unknown>).name ?? (body.value as Record<string, unknown>).model ?? ""));
+  }
+  if (req.method === "POST" && (path === "/api/chat" || path === "/api/generate")) {
+    if (!auth.ok) return json({ error: auth.message ?? "unauthorized" }, auth.status ?? 401);
+    return ollamaChat(req, env, catalog, auth.caller!, handleCompletion, path === "/api/generate");
+  }
+
+  const modelPath = /^\/(?:v1\/)?models\/(.+)$/.exec(path);
+  if (req.method === "GET" && modelPath) {
+    const asked = decodeURIComponent(modelPath[1]);
+    const found = findModel(catalog.providers, asked);
+    if (!found) return errorResponse("chat", 404, `no model is named ${asked}`);
+    return json(found);
+  }
+
+  if (!auth.ok) return errorResponse(protocolOfPath(path), auth.status ?? 401, auth.message ?? "unauthorized", "authentication_error");
+  const caller = auth.caller!;
+
+  // The four wire APIs.
+  if (req.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions")) {
+    return handleCompletion(req, env, "chat", catalog, caller);
+  }
+  if (req.method === "POST" && (path === "/v1/responses" || path === "/responses")) {
+    return handleCompletion(req, env, "responses", catalog, caller);
+  }
+  if (req.method === "POST" && (path === "/v1/messages" || path === "/messages")) {
+    return handleCompletion(req, env, "anthropic", catalog, caller);
+  }
+  if (req.method === "POST" && path === "/v1/messages/count_tokens") {
+    return countTokens(req);
+  }
+  const gemini = /^\/(?:v1beta|v1)\/models\/([^:]+):(generateContent|streamGenerateContent)$/.exec(path);
+  if (req.method === "POST" && gemini) {
+    const model = decodeURIComponent(gemini[1]);
+    const body = await readJson(req);
+    if (!body.ok) return errorResponse("gemini", body.status, body.message);
+    const withModel = { ...(body.value as Record<string, unknown>), model, stream: gemini[2] === "streamGenerateContent" };
+    const forwarded = new Request(req.url, {
+      method: "POST",
+      headers: req.headers,
+      body: JSON.stringify(withModel),
+    });
+    return handleCompletion(forwarded, env, "gemini", catalog, caller);
+  }
+
+  // The web UI's reads, in the shapes `internal/gui` writes.
+  if (req.method === "GET" && path === "/api/state") {
+    return stateRoute(env, catalog, new URL(req.url).origin);
+  }
+  if (req.method === "GET" && path === "/api/settings") {
+    return settingsRoute(env);
+  }
+  // `settings/<name>`: one switch per endpoint, answered with the whole
+  // settings document, as the page assigns it.
+  const settingsField = /^\/api\/settings\/([a-z][a-z0-9-]*)$/.exec(path);
+  if (settingsField) {
+    return settingsAction(settingsField[1], req, env, isAdmin(env, caller));
+  }
+  if (req.method === "POST" && path === "/api/settings") {
+    // Settings are global: masking, sharing and the rest are every caller's.
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change settings" }, 403);
+    return settingsWrite(req, env);
+  }
+  if (req.method === "GET" && path === "/api/providers") {
+    // An admin owns these headers and draws them in the editor; a gateway key
+    // sees the names alone.
+    return providersRoute(catalog, url, { revealHeaders: isAdmin(env, caller) });
+  }
+  if (req.method === "GET" && path === "/api/providers/groups") {
+    return groupsRoute(catalog);
+  }
+  if (req.method === "GET" && (path === "/api/models" || path === "/api/agent-models")) {
+    return modelsRoute(catalog);
+  }
+  if (req.method === "GET" && path === "/api/plugins") {
+    const settings = await loadSettings(env);
+    // The built-ins of the gateway, then the marketplace's vendor plugins,
+    // which this deployment serves as built-in adapters over imported sign-ins.
+    return json({
+      plugins: [
+        ...BUILTINS.map((plugin) => ({
+          id: plugin.id,
+          name: plugin.name,
+          kind: plugin.kind,
+          summary: plugin.summary,
+          builtin: true,
+          ...pluginState([plugin], settings)[plugin.id],
+        })),
+        ...vendorPlugins(((settings["pluginsOff"] ?? {}) as Record<string, boolean>)).map((vendor) => ({ ...vendor, builtin: true })),
+      ],
+    });
+  }
+  if (req.method === "GET" && path === "/api/plugins/npm") {
+    return pluginsNpmRoute(url);
+  }
+  if (req.method === "GET" && path === "/api/plugin-pages") {
+    return pluginPagesRoute();
+  }
+  if (req.method === "GET" && path === "/api/gateway/call") {
+    return gatewayCallRoute(env, url, (limit) => recentRows(env, limit));
+  }
+  // The Plugins page's feature list: what is on, and what cannot run here.
+  if (path === "/api/plugins/builtin") {
+    if (req.method === "GET") return json(featuresList(await loadSettings(env)));
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change plugins" }, 403);
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: { message: body.message } }, body.status);
+    const input = body.value as { id?: string; on?: boolean; config?: unknown };
+    const settings = await loadSettings(env);
+    const chosen = { ...((settings["builtinsOn"] ?? {}) as Record<string, boolean>) };
+    if (typeof input.id === "string" && typeof input.on === "boolean") chosen[input.id] = input.on;
+    const next = { ...settings, builtinsOn: chosen } as typeof settings;
+    await (await import("./settings.js")).saveSettings(env.store, next);
+    return json(featuresList(next));
+  }
+  if (req.method === "POST" && path === "/api/plugins/off") {
+    // The Plugins page switches a vendor plugin off (and on again).
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change plugins" }, 403);
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: { message: body.message } }, body.status);
+    const input = body.value as { spec?: unknown; off?: unknown };
+    const spec = typeof input.spec === "string" ? input.spec : "";
+    if (!spec) return json({ error: "no plugin named" }, 400);
+    const settings = await loadSettings(env);
+    const off = { ...((settings["pluginsOff"] ?? {}) as Record<string, boolean>) };
+    if (input.off === true) off[spec] = true;
+    else delete off[spec];
+    const next = { ...settings, pluginsOff: off } as typeof settings;
+    await (await import("./settings.js")).saveSettings(env.store, next);
+    return json({ plugins: Object.keys(off), jsRoutings: [] });
+  }
+  if (req.method === "GET" && path === "/api/plugins/agents") {
+    // Agent plugins: none, this deployment installs no agents.
+    return json([]);
+  }
+  if (req.method === "GET" && path === "/api/accounts") {
+    const accounts = await listAccounts(env.store);
+    return json({ accounts: accounts.map(maskedAccount), vendors: vendorPlugins() });
+  }
+  if (req.method === "POST" && path === "/api/accounts/import") {
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may import an account" }, 403);
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: { message: body.message } }, body.status);
+    const result = await importAccount(env.store, body.value as import("./vendors/accounts.js").ImportInput, env.now());
+    if (!result.ok) return json({ error: result.error }, result.status ?? 400);
+    return json({ account: maskedAccount(result.account!) });
+  }
+  const accountDelete = /^\/api\/accounts\/([^/]+)\/([^/]+)$/.exec(path);
+  if (req.method === "DELETE" && accountDelete) {
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may delete an account" }, 403);
+    const removed = await deleteAccount(env.store, decodeURIComponent(accountDelete[1]), decodeURIComponent(accountDelete[2]));
+    return removed ? json({ ok: true }) : json({ error: "no such account" }, 404);
+  }
+  if (req.method === "GET" && path === "/api/groups") {
+    return groupsListRoute(catalog);
+  }
+  const groupActionPath = /^\/api\/groups\/([a-z]+)$/.exec(path);
+  if (req.method === "POST" && groupActionPath && groupActionPath[1] !== "template" && groupActionPath[1] !== "patterns") {
+    return groupAction(groupActionPath[1], req, env.store, { ...catalog, recent: (limit) => recentRows(env, limit) }, isAdmin(env, caller));
+  }
+  if (req.method === "GET" && (path === "/api/groups/template" || path === "/api/groups/patterns")) {
+    // The Routing page offers templates and saved matching patterns; this
+    // deployment derives neither, and an empty list is the honest answer.
+    return json({ templates: [], patterns: [] });
+  }
+  if (req.method === "GET" && path === "/api/keys") {
+    return json({ keys: catalog.keys.map(maskKey) });
+  }
+  // The Gateway page's key list and its actions (`caller-keys` in
+  // internal/gui/assets/plugins/gateway/keys.js).
+  if (req.method === "GET" && path === "/api/caller-keys") {
+    return keysRoute(env, catalog);
+  }
+  if (req.method === "GET" && path === "/api/caller-keys/models") {
+    return keyModelsRoute(catalog, catalog.providers, catalog.groups);
+  }
+  const callerKeyAction = /^\/api\/caller-keys\/([a-z-]+)$/.exec(path);
+  if (req.method === "POST" && callerKeyAction) {
+    return keyAction(callerKeyAction[1], req, env, catalog, isAdmin(env, caller));
+  }
+  if (path === "/api/artifacts") {
+    return artifactsRoute(env, req, url, isAdmin(env, caller));
+  }
+  if (req.method === "GET" && path === "/v1/magpie/quotas") {
+    // No subscription allowance is read here: a deployment pools keys, and a
+    // key's balance is asked for by its provider (provider/balance).
+    return json({ quotas: [], at: env.now() });
+  }
+  if (req.method === "GET" && path === "/v1/magpie/concurrency") {
+    return json({ concurrency: 0, queued: 0 });
+  }
+  if (req.method === "GET" && path === "/v1/magpie/limit") {
+    const budget = caller.key?.budget ?? {};
+    return json({ requests: caller.key?.maxRequests ?? 0, used: caller.key?.used ?? 0, tokens: budget.tokens ?? 0, cost: budget.cost ?? 0 });
+  }
+  if (req.method === "GET" && path === "/api/status") {
+    return json({ version: VERSION, providers: catalog.providers.length, groups: catalog.groups.length, keys: catalog.keys.length });
+  }
+  if (req.method === "GET" && (path === "/v1/magpie/usage" || path === "/api/usage")) {
+    const rows = await recentRows(env);
+    return json({ summary: summarise(rows), requests: rows.slice(-100).reverse() });
+  }
+  // The Usage page: its heatmap, a model's price, and the switches that make
+  // sense over a ledger in Blob.
+  if (req.method === "GET" && (path === "/api/usage/heatmap" || path === "/api/usage/heatmap/")) {
+    const own = ((await env.store.get("prices.json").catch(() => undefined)) as Record<string, { input: number; output: number; cacheRead?: number }> | undefined) ?? {};
+    return heatmapRoute({ recent: (limit) => recentRows(env, limit) }, url, own);
+  }
+  if (req.method === "GET" && path === "/api/usage/requests") {
+    const own = ((await env.store.get("prices.json").catch(() => undefined)) as Record<string, { input: number; output: number; cacheRead?: number }> | undefined) ?? {};
+    return usageRequestsRoute({ recent: (limit) => recentRows(env, limit) }, url, own);
+  }
+  if (path === "/api/model-price") {
+    return modelPriceRoute(env, req, url, isAdmin(env, caller));
+  }
+  const usageActionPath = /^\/api\/usage\/([a-z/-]+)$/.exec(path);
+  if (req.method === "POST" && usageActionPath) {
+    return usageAction(usageActionPath[1], req, env, isAdmin(env, caller));
+  }
+
+  // The Providers page's write side. The page calls one path per action
+  // (`provider/save`, `provider/delete`, `provider/test`, in app.js), and the
+  // Go app serves them through one dispatch; both spellings land here.
+  const providerActionPath = /^\/api\/provider(?:\/(save|delete|test|detect|move))?$/.exec(path);
+  const pool = {
+    ...catalog,
+    sourceOf: (id: string): string | undefined => {
+      // An imported account is layered above MAGPIE_PROVIDERS, so when both
+      // carry the id the account is what serves it. Which ids those are is
+      // recorded by the catalog, never guessed from a provider's shape.
+      if (catalog.accountProviders?.includes(id)) return "an imported account";
+      const named = (env.vars["MAGPIE_PROVIDERS"] ?? "")
+        .split(",")
+        .map((entry) => entry.split("=")[0]?.trim())
+        .filter(Boolean);
+      if (named.includes(id)) return "MAGPIE_PROVIDERS";
+      if (catalog.providers.some((provider) => provider.id === id)) return "an imported account";
+      return undefined;
+    },
+  };
+  if (req.method === "POST" && providerActionPath) {
+    const action = providerActionPath[1];
+    if (!action) return providerAction(req, env, caller, pool, isAdmin(env, caller));
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: { message: body.message } }, body.status);
+    const withAction = { ...(body.value as Record<string, unknown>), action };
+    return providerAction(jsonRequest(req, withAction), env, caller, pool, isAdmin(env, caller));
+  }
+  if (req.method === "POST" && path === "/api/provider/models") {
+    return listModels(req, env, catalog);
+  }
+  if (req.method === "POST" && path === "/api/provider/accountmodels") {
+    return accountModels(req, catalog);
+  }
+  if (req.method === "POST" && path === "/api/provider/balance") {
+    return balance(req, env, catalog, isAdmin(env, caller));
+  }
+  if (req.method === "POST" && path === "/api/provider/key") {
+    return revealKey(req, env, catalog, isAdmin(env, caller));
+  }
+  const keysActionPath = /^\/api\/keys\/(import|rename|replace|remove)$/.exec(path);
+  if (req.method === "POST" && keysActionPath) {
+    return keysAction(keysActionPath[1], req, env, { ...catalog, sourceOf: (id: string) => (catalog.accountProviders?.includes(id) ? "an imported account" : "MAGPIE_PROVIDERS") }, isAdmin(env, caller));
+  }
+  if (req.method === "POST" && path === "/api/providers/arrange") {
+    return arrange(req, env, catalog, isAdmin(env, caller));
+  }
+
+  // Writes: a provider, a group or a key, kept in the store the gateway reads.
+  if (req.method === "POST" && path === "/api/providers") return writeProvider(req, env, catalog, caller);
+  if (req.method === "POST" && (path === "/api/groups" || path === "/api/groups/save")) {
+    if (catalog.unknown) return storeUnknown();
+    return writeGroup(req, env, catalog, caller);
+  }
+  if (req.method === "POST" && path === "/api/keys") return writeKey(req, env, catalog, caller);
+  const deleteProvider = /^\/api\/providers\/([^/]+)$/.exec(path);
+  if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]));
+
+  // The state a machine keeps for itself, held here so another machine (or the
+  // same one after a reinstall) can apply it: agents' configs, the library,
+  // and the agents' own session rows.
+  if (path.startsWith("/api/sync/")) {
+    // A machine's own state — an agent's config, MCP servers' headers and env,
+    // sessions — is the operator's: a gateway key reads and writes none of it.
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may read or change a machine's synced state" }, 403);
+    const rest = path.slice("/api/sync/".length);
+    if (rest === "library") return librarySyncRoute(env, req, isAdmin(env, caller));
+    if (rest === "sessions") return sessionSyncRoute(env, req, isAdmin(env, caller));
+    if (rest === "agents") return agentSyncRoute(env, req, "", isAdmin(env, caller));
+    if (rest.startsWith("agents/")) {
+      const id = decodeURIComponent(rest.slice("agents/".length));
+      if (req.method === "DELETE") return agentDeleteRoute(env, id, isAdmin(env, caller));
+      return agentSyncRoute(env, req, id, isAdmin(env, caller));
+    }
+    return json({ error: `no sync route ${rest}` }, 404);
+  }
+
+  // One MCP server for every agent: the tools this deployment offers.
+  if (path === "/mcp") {
+    return mcpHub(env, req, catalog, { admin: isAdmin(env, caller) }, env.store.persistent !== false);
+  }
+
+  // Memory: the notes an agent keeps, over MCP and for the page.
+  if (path === "/mcp/memory") {
+    // The MCP server's reads (tools/list, memory_search) answer on a
+    // deployment with no store; only memory_add is refused, where it is asked.
+    return memoryMCP(env, req, isAdmin(env, caller), env.store.persistent !== false);
+  }
+  if (path === "/api/memory" || path.startsWith("/api/memory/")) {
+    return memoryRoute(env, req, url, isAdmin(env, caller));
+  }
+
+  // The sessions this gateway served itself: rebuilt from the ledger, never
+  // from an agent's files.
+  if (req.method === "GET" && (path === "/api/sessions" || path === "/api/sessions/one")) {
+    return conversationsRoute(url, (limit) => recentRows(env, limit));
+  }
+
+  // The masking page: its allow list and a preview of what a request carries.
+  const maskingAction = /^\/api\/masking\/([a-z]+)$/.exec(path);
+  if (maskingAction) return maskingRoute(maskingAction[1], req, env, isAdmin(env, caller));
+
+  // A page whose content lives on someone's machine: an empty read, or a
+  // write that says which machine it would need.
+  if (path.startsWith("/api/")) {
+    const machine = machinePage(path.slice("/api/".length), req.method);
+    if (machine) return machine;
+    return notOnServer(path.slice("/api/".length));
+  }
+
+  return json({ error: { message: `no route for ${req.method} ${path}`, type: "not_found" } }, 404);
+}
+
+function protocolOfPath(path: string): Protocol {
+  if (path.startsWith("/v1/messages")) return "anthropic";
+  if (path.startsWith("/responses") || path === "/v1/responses") return "responses";
+  if (path.includes(":generateContent")) return "gemini";
+  return "chat";
+}
+
+function modelList(providers: Provider[], groups: Group[], url: URL): unknown {
+  const data: Record<string, unknown>[] = [];
+  const created = 0;
+  for (const provider of providers) {
+    if (!provider.enabled) continue;
+    for (const model of provider.models) {
+      data.push({ id: `${provider.id}/${model.id}`, object: "model", created, owned_by: provider.id, name: model.name ?? model.id });
+    }
+  }
+  for (const group of groups) {
+    data.push({ id: `group/${group.id}`, object: "model", created, owned_by: "group", name: group.name ?? group.id });
+  }
+  // Claude Code asks with a `limit` and reads `data`; Gemini CLI reads `models`.
+  if (url.searchParams.get("format") === "gemini") {
+    return { models: data.map((entry) => ({ name: `models/${entry.id}`, displayName: entry.name })) };
+  }
+  return { object: "list", data };
+}
+
+function findModel(providers: Provider[], ref: string): unknown | undefined {
+  const slash = ref.indexOf("/");
+  if (slash <= 0) return undefined;
+  const provider = providers.find((p) => p.id === ref.slice(0, slash));
+  const model = ref.slice(slash + 1);
+  if (!provider || !provider.models.some((m) => m.id === model)) return undefined;
+  return { id: ref, object: "model", created: 0, owned_by: provider.id };
+}
+
+function maskProvider(provider: Provider): Record<string, unknown> {
+  return {
+    id: provider.id,
+    name: provider.name,
+    api: provider.api,
+    base: provider.base,
+    enabled: provider.enabled,
+    models: provider.models,
+    key: provider.key ? `${provider.key.slice(0, 4)}…${provider.key.slice(-4)}` : "",
+  };
+}
+
+function maskKey(key: GatewayKey): Record<string, unknown> {
+  return {
+    id: key.id,
+    name: key.name,
+    agent: key.agent,
+    enabled: key.enabled,
+    models: key.models,
+    maxRpm: key.maxRpm,
+    maxRequests: key.maxRequests,
+    used: key.used ?? 0,
+    token: `${key.token.slice(0, 6)}…`,
+  };
+}
+
+async function writeProvider(req: Request, env: Env, catalog: { providers: Provider[]; groups: Group[] }, caller: Caller): Promise<Response> {
+  if (!isAdmin(env, caller)) return errorResponse("chat", 403, "only an admin token may write providers", "permission_error");
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: { message: body.message } }, body.status);
+  const input = body.value as Partial<Provider> & { preset?: string };
+  const id = input.id ?? input.preset;
+  if (!id) return json({ error: { message: "a provider needs an id or a preset" } }, 400);
+  const existing = catalog.providers.find((p) => p.id === id);
+  const provider: Provider = {
+    id,
+    name: input.name ?? existing?.name ?? id,
+    base: input.base ?? existing?.base ?? {},
+    api: input.api ?? existing?.api ?? "chat",
+    key: input.key ?? existing?.key,
+    auth: input.auth ?? existing?.auth,
+    headers: input.headers ?? existing?.headers,
+    models: input.models ?? existing?.models ?? [],
+    enabled: input.enabled !== false,
+  };
+  const next = [...catalog.providers.filter((p) => p.id !== id), provider];
+  await env.store.put("providers.json", next);
+  return json({ provider: maskProvider(provider) });
+}
+
+async function deleteProviderRoute(env: Env, catalog: { providers: Provider[] }, caller: Caller, id: string): Promise<Response> {
+  if (!isAdmin(env, caller)) return json({ error: { message: "only an admin token may delete providers" } }, 403);
+  const next = catalog.providers.filter((p) => p.id !== id);
+  await env.store.put("providers.json", next);
+  return json({ ok: true, deleted: id });
+}
+
+async function writeGroup(req: Request, env: Env, catalog: { groups: Group[] }, caller: Caller): Promise<Response> {
+  if (!isAdmin(env, caller)) return json({ error: { message: "only an admin token may write groups" } }, 403);
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: { message: body.message } }, body.status);
+  const input = body.value as Partial<Group> & { members?: unknown };
+  // The page sends a member as "provider/model", or as the pair it drew the
+  // chip from ({provider, model}); both mean the same ref.
+  if (Array.isArray(input.members)) {
+    input.members = input.members
+      .map((member) => {
+        if (typeof member === "string") return member;
+        if (member && typeof member === "object") {
+          const pair = member as { provider?: string; model?: string; id?: string };
+          if (pair.id) return pair.id;
+          if (pair.provider && pair.model) return `${pair.provider}/${pair.model}`;
+        }
+        return "";
+      })
+      .filter((member): member is string => member.length > 0);
+  }
+  if (!input.id || !Array.isArray(input.members)) return json({ error: { message: "a group needs an id and members" } }, 400);
+  const group: Group = {
+    id: input.id,
+    name: input.name,
+    members: input.members,
+    routing: input.routing ?? "smart",
+    stays: input.stays ?? "auto",
+  };
+  const next = [...catalog.groups.filter((g) => g.id !== group.id), group];
+  await env.store.put("groups.json", next);
+  return json({ group });
+}
+
+async function writeKey(req: Request, env: Env, catalog: { keys: GatewayKey[] }, caller: Caller): Promise<Response> {
+  if (!isAdmin(env, caller)) return json({ error: { message: "only an admin token may write keys" } }, 403);
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: { message: body.message } }, body.status);
+  const input = body.value as Partial<GatewayKey>;
+  const token = input.token ?? `magpie-${randomToken()}`;
+  const key: GatewayKey = {
+    id: input.id ?? token.slice(0, 12),
+    token,
+    name: input.name,
+    agent: input.agent,
+    enabled: input.enabled !== false,
+    models: input.models,
+    maxRpm: input.maxRpm,
+    maxRequests: input.maxRequests,
+    used: 0,
+    createdAt: Date.now(),
+  };
+  const next = [...catalog.keys.filter((k) => k.token !== token), key];
+  await env.store.put("keys.json", next);
+  // The token is shown once: the list masks it afterwards.
+  return json({ key: { ...maskKey(key), token } });
+}
+
+function isAdmin(env: Env, caller: Caller): boolean {
+  const admin = env.vars["MAGPIE_ADMIN_TOKEN"];
+  if (caller.admin) return true;
+  if (admin) return caller.token === admin;
+  // Only an admin flag the store holds can say otherwise: the operator
+  // switched this key's admin off on the Gateway page.
+  if (caller.key?.admin === false) return false;
+  return !caller.anonymous;
+}
+
+/**
+ * `GET /boot.js` — what the page reads before it paints (`window.bootPrefs`),
+ * and the exchange that lets a browser's page speak for a key: with
+ * `?key=<token>` the answer sets the `magpie_key` cookie the API reads.
+ */
+function bootstrap(req: Request): Response {
+  const key = new URL(req.url).searchParams.get("key") ?? "";
+  const prefs = {
+    web: true,
+    gateway: true,
+    gatewayWhy: "this deployment serves a gateway only: there is no local machine for agents, sessions or the library",
+    version: VERSION,
+    theme: "system",
+    lang: "",
+  };
+  const script = `window.bootPrefs = ${JSON.stringify(prefs)};`;
+  const headers: Record<string, string> = {
+    "content-type": "application/javascript; charset=utf-8",
+    "cache-control": "no-store",
+  };
+  if (key) {
+    headers["set-cookie"] = `magpie_key=${encodeURIComponent(key)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
+  }
+  return new Response(script, { status: 200, headers });
+}
+
+function storeUnknown(): Response {
+  return json(
+    {
+      error: "the stored configuration could not be read, so nothing was written: writing now would drop what it holds",
+      code: "store_unknown",
+    },
+    503,
+  );
+}
+
+/** The same request with its body replaced: the page's action paths carry it in the body. */
+function jsonRequest(req: Request, body: Record<string, unknown>): Request {
+  return new Request(req.url, {
+    method: "POST",
+    headers: req.headers,
+    body: JSON.stringify(body),
+  });
+}
+
+async function countTokens(req: Request): Promise<Response> {
+  const body = await readJson(req);
+  if (!body.ok) return errorResponse("anthropic", body.status, body.message);
+  const ir = parse("anthropic", body.value);
+  const text_ = [...ir.system, ...ir.messages.flatMap((message) => message.parts.map((part) => (part.type === "text" ? part.text : "")))].join("\n");
+  // A character estimate: Claude Code only needs a number, and the real
+  // count is the vendor's (the Go gateway asks it upstream).
+  const tokens = Math.max(1, Math.ceil(text_.length / 4));
+  const usage: IrUsage = { input: tokens };
+  void usage;
+  return json({ input_tokens: tokens });
+}
+
+function missingStore(): Env["store"] {
+  const message = "no store is bound: set the MAGPIE_BLOB binding (see edge/README.md)";
+  return {
+    async get() {
+      return undefined;
+    },
+    async put() {
+      void message;
+    },
+    async append() {},
+    async tail() {
+      return [];
+    },
+    async list() {
+      return [];
+    },
+  };
+}
+
+function randomToken(): string {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function preflight(): Response {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
+      "access-control-allow-headers": "authorization,content-type,x-api-key,x-goog-api-key,anthropic-version,anthropic-beta",
+      "access-control-max-age": "86400",
+    },
+  });
+}
+
+export { text, resolveModel };

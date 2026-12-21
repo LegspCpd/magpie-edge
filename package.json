@@ -1,0 +1,27 @@
+{
+  "name": "magpie-edge",
+  "private": true,
+  "version": "0.1.0",
+  "description": "magpie's gateway, rewritten in TypeScript for EdgeOne Makers Cloud Functions",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node edge/scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "dependencies": {
+    "@edgeone/pages-blob": "^0.0.21",
+    "@neondatabase/serverless": "^1.2.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.7"
+  }
+}

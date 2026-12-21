@@ -1493,7 +1493,16 @@ func libraryUnset(l *library.Bundle) bool {
 		return true
 	}
 	in := l.Instructions
-	return blank(l.Texts) && blank(l.Extra) && !in.NoMemory &&
+	// Subs are the sets' sub-rules' texts: user content as much as Texts, so
+	// a bundle holding only those is not unset either.
+	subsBlank := true
+	for _, files := range l.Subs {
+		if !blank(files) {
+			subsBlank = false
+			break
+		}
+	}
+	return blank(l.Texts) && blank(l.Extra) && subsBlank && !in.NoMemory &&
 		!slices.ContainsFunc(in.Sets, func(s library.InstrSet) bool { return s.ID != "" && s.ID != "default" || s.Name != "" || s.File != "" }) &&
 		len(l.MCP) == 0 && len(l.Skills) == 0 && lenOf(l.SkillGroups) == 0 &&
 		lenOf(l.Subagents) == 0 && lenOf(l.Commands) == 0 && lenOf(l.Rules) == 0 && lenOf(l.Hooks) == 0 &&
