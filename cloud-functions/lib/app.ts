@@ -103,13 +103,6 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return json({ ok: true, name: "magpie", version: VERSION });
   }
 
-  if (req.method === "GET" && path === "/boot.js") {
-    // The served page loads this before it paints; the Go app generates it
-    // too (internal/gui/api.go's /boot.js). Without it the page has no
-    // `web: true` and runs the desktop paths.
-    return bootstrap(req);
-  }
-
   const catalog = await loadCatalog(env);
   // A read is answered from the instance's own memory; only a write needs a
   // store that keeps it. Two POSTs read and never write (a key's secret, a
@@ -191,6 +184,13 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       return new Response(null, { status: 303, headers: { location: "/login", "cache-control": "no-store" } });
     }
     return json({ error: "sign in first: this deployment has an admin account", code: "login_required" }, 401);
+  }
+
+  if (req.method === "GET" && path === "/boot.js") {
+    // The served page loads this before it paints (`window.bootPrefs`), and
+    // `?key=` exchanges a token for the cookie its API calls carry. Behind the
+    // login: a signed-out browser was already sent to the form above.
+    return bootstrap(req);
   }
 
   // A page an agent published, served as itself (the page is the user's own).
