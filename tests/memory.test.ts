@@ -70,3 +70,28 @@ describe("the Memory page", () => {
     expect(after.memories).toHaveLength(1);
   });
 });
+
+describe("memory on a deployment with no store", () => {
+  it("lets the MCP server read and refuses only the write", async () => {
+    const store = new MemoryStore();
+    (store as { persistent?: boolean }).persistent = false;
+    const listed = (await (await rpc("tools/list", {}, store)).json()) as Record<string, any>;
+    expect(listed.result.tools).toHaveLength(2);
+
+    const search = (await (await rpc("tools/call", { name: "memory_search", arguments: { query: "x" } }, store)).json()) as Record<string, any>;
+    expect(search.result.isError).toBeUndefined();
+
+    const added = (await (await rpc("tools/call", { name: "memory_add", arguments: { text: "x" } }, store)).json()) as Record<string, any>;
+    expect(added.result.isError).toBe(true);
+    expect(added.result.content[0].text).toContain("no store");
+  });
+
+  it("removes a note by the key the page sends", async () => {
+    const store = new MemoryStore();
+    const added = (await (await call("/api/memory/add", { method: "POST", body: JSON.stringify({ text: "a note" }) }, store, ADMIN)).json()) as Record<string, any>;
+    const removed = await call("/api/memory/remove", { method: "POST", body: JSON.stringify({ key: added.note.id }) }, store, ADMIN);
+    expect(removed.status).toBe(200);
+    const after = (await (await call("/api/memory", {}, store)).json()) as Record<string, any>;
+    expect(after.memories).toHaveLength(0);
+  });
+});

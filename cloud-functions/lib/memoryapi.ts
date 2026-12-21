@@ -113,8 +113,21 @@ export async function memoryRoute(env: Env, req: Request, url: URL, isAdmin: boo
   const body = await readJson(req);
   if (!body.ok) return json({ error: body.message }, body.status);
   const input = body.value as Record<string, unknown>;
-  if (action === "delete" || action === "remove" || typeof input.delete === "string" || typeof input.remove === "string") {
-    const id = typeof input.delete === "string" ? input.delete : typeof input.remove === "string" ? input.remove : String(input.id ?? "");
+  if (
+    action === "delete" ||
+    action === "remove" ||
+    typeof input.delete === "string" ||
+    typeof input.remove === "string" ||
+    typeof input.key === "string"
+  ) {
+    const id =
+      typeof input.delete === "string"
+        ? input.delete
+        : typeof input.remove === "string"
+          ? input.remove
+          : typeof input.key === "string"
+            ? input.key
+            : String(input.id ?? "");
     try {
       const removed = await deleteNote(env.store, id);
       return removed ? json({ ok: true }) : json({ error: `no note ${id}` }, 404);
@@ -133,7 +146,7 @@ export async function memoryRoute(env: Env, req: Request, url: URL, isAdmin: boo
  * `/mcp/memory`: the memory server an agent calls, speaking MCP over POST (a
  * JSON-RPC `initialize`, `tools/list` and `tools/call`).
  */
-export async function memoryMCP(env: Env, req: Request, isAdmin: boolean): Promise<Response> {
+export async function memoryMCP(env: Env, req: Request, isAdmin: boolean, persistent = true): Promise<Response> {
   const body = await readJson(req);
   if (!body.ok) return json({ jsonrpc: "2.0", error: { code: -32700, message: body.message } }, 200);
   const call = body.value as { id?: unknown; method?: string; params?: Record<string, unknown> };
@@ -174,6 +187,7 @@ export async function memoryMCP(env: Env, req: Request, isAdmin: boolean): Promi
       }
       if (name === "memory_add") {
         if (!isAdmin) return answer({ content: [{ type: "text", text: "memory is read-only for this key" }], isError: true });
+        if (!persistent) return answer({ content: [{ type: "text", text: "this deployment has no store that keeps a note: nothing was remembered" }], isError: true });
         const text = String(args["text"] ?? "");
         if (!text.trim()) return answer({ content: [{ type: "text", text: "a note needs text" }], isError: true });
         const tags = Array.isArray(args["tags"]) ? args["tags"].filter((tag): tag is string => typeof tag === "string") : [];

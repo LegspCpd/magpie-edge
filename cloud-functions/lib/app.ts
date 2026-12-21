@@ -45,7 +45,6 @@ const WRITE_PATHS = [
   "/api/masking",
   "/api/plugins/builtin",
   "/api/memory",
-  "/mcp/memory",
   "/api/plugins/off",
 ];
 
@@ -401,7 +400,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
 
   // Memory: the notes an agent keeps, over MCP and for the page.
   if (path === "/mcp/memory") {
-    return memoryMCP(env, req, isAdmin(env, caller));
+    // The MCP server's reads (tools/list, memory_search) answer on a
+    // deployment with no store; only memory_add is refused, where it is asked.
+    return memoryMCP(env, req, isAdmin(env, caller), env.store.persistent !== false);
   }
   if (path === "/api/memory" || path.startsWith("/api/memory/")) {
     return memoryRoute(env, req, url, isAdmin(env, caller));
