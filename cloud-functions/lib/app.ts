@@ -17,6 +17,7 @@ import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, s
 import { BUILTINS, pluginState } from "./plugins.js";
 import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugins } from "./vendors/accounts.js";
 import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
+import { groupAction, groupsListRoute } from "./groupsapi.js";
 import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -198,7 +199,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return removed ? json({ ok: true }) : json({ error: "no such account" }, 404);
   }
   if (req.method === "GET" && path === "/api/groups") {
-    return json({ groups: catalog.groups });
+    return groupsListRoute(catalog);
+  }
+  const groupActionPath = /^\/api\/groups\/([a-z]+)$/.exec(path);
+  if (req.method === "POST" && groupActionPath && groupActionPath[1] !== "template" && groupActionPath[1] !== "patterns") {
+    return groupAction(groupActionPath[1], req, env.store, catalog, isAdmin(env, caller));
   }
   if (req.method === "GET" && (path === "/api/groups/template" || path === "/api/groups/patterns")) {
     // The Routing page offers templates and saved matching patterns; this

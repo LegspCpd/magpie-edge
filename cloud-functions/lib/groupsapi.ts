@@ -1,0 +1,241 @@
+/**
+ * The Routing page's groups, in the shape `plugins/routing/client.js` reads.
+ *
+ * A group is drawn from `memberInfo` (a member resolved to its provider and
+ * name), its routing mode, and the manual `pick` a member can carry. The page
+ * derives some groups itself (`auto`), keeps rules and weights that this
+ * deployment does not evaluate yet, and has whole screens — the community
+ * gallery, imports, per-account passover — that belong to a machine.
+ */
+import { json, readJson } from "./http.js";
+import { targetRef } from "./model.js";
+import type { Group, Provider, RoutingMode, Store } from "./types.js";
+
+export interface GroupPool {
+  groups: Group[];
+  providers: Provider[];
+}
+
+/** One group as the page draws it. */
+export function groupJSON(group: Group, providers: Provider[]): Record<string, unknown> {
+  const memberInfo = group.members.map((member) => {
+    const slash = member.indexOf("/");
+    const providerID = slash > 0 ? member.slice(0, slash) : member;
+    const model = slash > 0 ? member.slice(slash + 1) : "";
+    const provider = providers.find((entry) => entry.id === providerID);
+    return {
+      id: member,
+      name: model || member,
+      provider: providerID,
+      icon: providerID,
+      off: provider ? !provider.enabled : true,
+      account: "",
+    };
+  });
+  return {
+    id: group.id,
+    name: group.name ?? group.id,
+    members: group.members,
+    memberInfo,
+    routing: group.routing,
+    // Derived by magpie from what several providers serve; nothing derives
+    // them here, so every group is the user's own.
+    auto: false,
+    rules: [],
+    weights: {},
+    first: group.members[0] ?? "",
+    pick: group.pick ?? "",
+    disabled: false,
+    hidden: false,
+    off: false,
+    classifier: "",
+    // The form of a group's own turns that this deployment does not keep.
+    kinds: [],
+  };
+}
+
+export function groupsJSON(pool: GroupPool): Record<string, unknown> {
+  return {
+    groups: pool.groups.map((group) => groupJSON(group, pool.providers)),
+    // The routings JS gateway plugins serve: none here.
+    jsRoutings: [],
+  };
+}
+
+export async function groupsListRoute(pool: GroupPool): Promise<Response> {
+  return json(groupsJSON(pool));
+}
+
+const MACHINE_ONLY =
+  "this screen belongs to a magpie running on a machine (it reads the agents, the accounts or another magpie's history), so this deployment does not serve it";
+
+export async function groupAction(action: string, req: Request, store: Store, pool: GroupPool, isAdmin: boolean): Promise<Response> {
+  switch (action) {
+    case "delete":
+    case "pick":
+    case "arrange":
+    case "save":
+      if (!isAdmin) return json({ error: "only an admin token may change groups" }, 403);
+      break;
+    default:
+      break;
+  }
+
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const input = body.value as Record<string, unknown>;
+  const id = typeof input.id === "string" ? input.id : "";
+  const groups = [...pool.groups];
+
+  switch (action) {
+    case "save": {
+      const members = membersOf(input.members);
+      if (!id || members.length === 0) return json({ error: "a group needs an id and members" }, 400);
+      const existing = groups.find((group) => group.id === id);
+      const saved: Group = {
+        id,
+        name: typeof input.name === "string" && input.name ? input.name : existing?.name,
+        members,
+        routing: modeOf(input.routing ?? existing?.routing),
+        stays: staysOf(input.stays ?? existing?.stays),
+        pick: existing?.pick,
+      };
+      const next = [...groups.filter((group) => group.id !== id), saved];
+      await store.put("groups.json", next);
+      return json(groupsJSON({ groups: next, providers: pool.providers }));
+    }
+    case "delete": {
+      const next = groups.filter((group) => group.id !== id);
+      if (next.length === groups.length) return json({ error: `no group ${id}` }, 404);
+      await store.put("groups.json", next);
+      return json(groupsJSON({ groups: next, providers: pool.providers }));
+    }
+    case "pick": {
+      const group = groups.find((entry) => entry.id === id);
+      if (!group) return json({ error: `no group ${id}` }, 404);
+      const pick = typeof input.pick === "string" ? input.pick : "";
+      group.pick = pick || undefined;
+      // A manual pick is first in the order as well as pinned: the page draws
+      // the pick as the group's `first`.
+      if (pick && group.members.includes(pick)) {
+        group.members = [pick, ...group.members.filter((member) => member !== pick)];
+      }
+      await store.put("groups.json", groups);
+      return json(groupsJSON({ groups, providers: pool.providers }));
+    }
+    case "arrange": {
+      const order = Array.isArray(input.order) ? input.order.filter((value): value is string => typeof value === "string") : [];
+      const byID = new Map(groups.map((group) => [group.id, group]));
+      const sorted: Group[] = [];
+      for (const groupID of order) {
+        const group = byID.get(groupID);
+        if (group) {
+          sorted.push(group);
+          byID.delete(groupID);
+        }
+      }
+      for (const group of groups) if (byID.has(group.id)) sorted.push(group);
+      await store.put("groups.json", sorted);
+      return json(groupsJSON({ groups: sorted, providers: pool.providers }));
+    }
+    case "preview": {
+      // What the (saved) group would send a request to now, in order.
+      const group = groups.find((entry) => entry.id === id);
+      const members = group ? group.members : membersOf(input.members);
+      const rows = members.map((member, index) => {
+        const slash = member.indexOf("/");
+        const providerID = slash > 0 ? member.slice(0, slash) : member;
+        const provider = pool.providers.find((entry) => entry.id === providerID);
+        return {
+          id: member,
+          name: slash > 0 ? member.slice(slash + 1) : member,
+          provider: providerID,
+          order: index + 1,
+          off: provider ? !provider.enabled : true,
+          why: provider ? "" : "no provider serves it now",
+        };
+      });
+      return json({ rows, targets: rows.filter((row) => !row.off).map((row) => row.id) });
+    }
+    case "history": {
+      // The route history of a group's members: the ledger's rows, newest first.
+      const rows = await historyOf(store);
+      return json({ rows: rows.filter((row) => typeof row.model === "string"), jsRoutings: [] });
+    }
+    case "found": {
+      // Models several providers serve under the same id are a group magpie
+      // finds; here they are reported, never saved, as the Go app does.
+      const counts = new Map<string, string[]>();
+      for (const provider of pool.providers) {
+        if (!provider.enabled) continue;
+        for (const model of provider.models) {
+          const providers = counts.get(model.id) ?? [];
+          providers.push(provider.id);
+          counts.set(model.id, providers);
+        }
+      }
+      const found = [...counts.entries()]
+        .filter(([, providers]) => providers.length > 1)
+        .map(([model, providers]) => ({
+          id: `auto/${model}`,
+          name: model,
+          auto: true,
+          members: providers.map((provider) => `${provider}/${model}`),
+          routing: "smart",
+          memberInfo: providers.map((provider) => ({ id: `${provider}/${model}`, name: model, provider, icon: provider })),
+        }));
+      return json({ groups: found, jsRoutings: [] });
+    }
+    default:
+      return json({ error: `${action}: ${MACHINE_ONLY}` }, 501);
+  }
+}
+
+function membersOf(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const member of value) {
+    if (typeof member === "string" && member) {
+      out.push(member);
+      continue;
+    }
+    if (member && typeof member === "object") {
+      const pair = member as { id?: string; provider?: string; model?: string };
+      if (pair.id) out.push(pair.id);
+      else if (pair.provider && pair.model) out.push(`${pair.provider}/${pair.model}`);
+    }
+  }
+  return out;
+}
+
+function staysOf(value: unknown): Group["stays"] {
+  return value === "session" || value === "turn" || value === "off" ? value : "auto";
+}
+
+function modeOf(value: unknown): RoutingMode {
+  const known: RoutingMode[] = ["order", "rotate", "usage", "weight", "smart", "cheap", "fast"];
+  const mode = typeof value === "string" ? (value as RoutingMode) : "order";
+  return known.includes(mode) ? mode : "order";
+}
+
+async function historyOf(store: Store): Promise<Record<string, unknown>[]> {
+  const index = await store.get("usage/index.json").catch(() => undefined);
+  const ids = Array.isArray(index) ? index.filter((value): value is string => typeof value === "string").slice(-100).reverse() : [];
+  const rows = await Promise.allSettled(ids.map((rowID) => store.get(`${"usage/row/"}${rowID}.json`)));
+  const out: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    if (row.status !== "fulfilled" || !row.value || typeof row.value !== "object") continue;
+    const record = row.value as Record<string, unknown>;
+    out.push({
+      at: record.at,
+      model: record.model,
+      provider: record.provider,
+      status: record.status,
+      millis: record.millis,
+      agent: record.agent,
+      attempts: record.attempts ?? [],
+      ref: record.provider && record.model ? targetRef({ provider: { id: String(record.provider) } as Provider, model: String(record.model) }) : "",
+    });
+  }
+  return out;
+}

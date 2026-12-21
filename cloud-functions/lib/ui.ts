@@ -257,7 +257,14 @@ export const UI_SERVED: readonly string[] = [
   "accounts/import",
   "caller-keys",
   "caller-keys/models",
+  "groups/delete",
+  "groups/pick",
+  "groups/arrange",
+  "groups/preview",
+  "groups/found",
+  "groups/history",
 ];
 
 /** The paths in `UI_SERVED` that answer a POST rather than a GET. */
-export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings", "groups/save", "provider/save", "provider/delete", "provider/test", "accounts/import"];
+export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings", "groups/save", "provider/save", "provider/delete", "provider/test", "accounts/import",
+  "groups/delete", "groups/pick", "groups/arrange", "groups/preview", "groups/found", "groups/history"];

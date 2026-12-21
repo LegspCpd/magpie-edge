@@ -59,6 +59,8 @@ export interface Group {
   routing: RoutingMode;
   /** How long a conversation stays on the member that answered it. */
   stays: "auto" | "session" | "turn" | "off";
+  /** A member the user pinned by hand; empty for the group's own routing. */
+  pick?: string;
 }
 
 export type RoutingMode =
