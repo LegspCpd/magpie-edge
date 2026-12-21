@@ -24,6 +24,7 @@ import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
 import { conversationsRoute } from "./conversations.js";
+import { routeOf, traceOf } from "./sessionreads.js";
 import { artifactsRoute, servePage } from "./artifacts.js";
 import { ollamaChat, ollamaShow, ollamaTags, ollamaVersion } from "./ollama.js";
 import { mcpHub } from "./mcphub.js";
@@ -348,6 +349,12 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     // No subscription allowance is read here: a deployment pools keys, and a
     // key's balance is asked for by its provider (provider/balance).
     return json({ quotas: [], at: env.now() });
+  }
+  if (req.method === "GET" && path === "/v1/magpie/route") {
+    return routeOf(url, { recent: (limit) => recentRows(env, limit) });
+  }
+  if (req.method === "GET" && path === "/v1/magpie/trace") {
+    return traceOf(url, { recent: (limit) => recentRows(env, limit) });
   }
   if (req.method === "GET" && path === "/v1/magpie/concurrency") {
     return json({ concurrency: 0, queued: 0 });

@@ -17,6 +17,7 @@ computer itself (a terminal, a tray, a native binary); the page says so.
 | Four wire APIs: Chat, Responses, Messages, Gemini — served to clients and spoken upstream | **Here** — `lib/{chat,responses,anthropic,gemini}.ts`, a reader and a writer each |
 | Translation between any two of them, streaming, tool calls, reasoning | **Here** — `lib/ir.ts` and the four modules; same-protocol requests are relayed as the vendor's own bytes |
 | Ollama's API for a client that takes only that | **Here** — `lib/ollama.ts` |
+| `/v1/magpie/route`, `/v1/magpie/trace`: what served the session's last turn, and that turn's attempts | **Here** — `lib/sessionreads.ts` |
 | Per-provider key pools, a key rested alone | **Here** — `lib/gateway.ts` (`keysOf`, per-key rest), `lib/routing.ts` |
 | Failover over a routing group, rests by failure class | **Here** — `lib/routing.ts` |
 | Affinity: a conversation stays on the account that answered it | **Machine** — the pin lives in the gateway's memory on the original; here a conversation's session is recorded but not pinned |

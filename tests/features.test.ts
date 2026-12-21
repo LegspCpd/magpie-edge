@@ -211,3 +211,39 @@ describe("a slow collector", () => {
     expect(Date.now() - started).toBeLessThan(250);
   });
 });
+
+describe("what a client asks about its own session", () => {
+  it("answers the model that served the last turn, and that turn's trace", async () => {
+    const store = new MemoryStore();
+    const ask = (session: string) =>
+      handle({
+        now: () => NOW,
+        request: new Request("https://gw.example/v1/chat/completions", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${KEY}`, "x-claude-code-session-id": session },
+          body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "hi" }] }),
+        }),
+        env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+        store,
+        upstream: (async () =>
+          new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+    await ask("s-1");
+
+    const route = (await (await call("/v1/magpie/route?session=s-1", {}, store)).json()) as Record<string, any>;
+    expect(route.model).toBe("deepseek/deepseek-v4-pro");
+    expect(route.provider).toBe("deepseek");
+    expect(route.status).toBe(200);
+
+    const none = (await (await call("/v1/magpie/route?session=other", {}, store)).json()) as Record<string, any>;
+    expect(none.model).toBe("");
+    expect(none.why).toContain("no turns");
+
+    const trace = (await (await call("/v1/magpie/trace", {}, store)).json()) as Record<string, any>;
+    expect(trace.trace.attempts.length).toBe(1);
+    expect(trace.trace.tokens.in).toBe(1);
+  });
+});
