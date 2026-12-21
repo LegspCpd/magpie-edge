@@ -37,6 +37,81 @@ export async function heatmapRoute(ledger: Ledger, url: URL, own: Record<string,
   return json({ from, to, days: sorted });
 }
 
+/**
+ * `usage/requests?`: the Usage page's table, a page at a time.
+ *
+ * The page draws a row per request from the ledger: when, who, which model,
+ * what it cost. The filters it sends (`from`, `to`, `model`, `agent`,
+ * `status`, `offset`, `limit`) are applied here; a field the ledger does not
+ * hold (a session id, a time to first token) is left at its empty value rather
+ * than made up.
+ */
+export async function usageRequestsRoute(
+  ledger: Ledger,
+  url: URL,
+  own: Record<string, { input: number; output: number; cacheRead?: number }> = {},
+): Promise<Response> {
+  const rows = await ledger.recent(2000);
+  const from = url.searchParams.get("from") ?? "";
+  const to = url.searchParams.get("to") ?? "";
+  const model = url.searchParams.get("model") ?? "";
+  const agent = url.searchParams.get("agent") ?? "";
+  const status = url.searchParams.get("status") ?? "";
+  const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0) || 0);
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 50) || 50));
+
+  const matching = rows
+    .filter((row) => {
+      const day = new Date(row.at).toISOString().slice(0, 10);
+      if (from && day < from.slice(0, 10)) return false;
+      if (to && day > to.slice(0, 10)) return false;
+      if (model && !`${row.provider}/${row.model}`.includes(model) && row.model !== model) return false;
+      if (agent && row.agent !== agent) return false;
+      if (status && String(row.status) !== status) return false;
+      return true;
+    })
+    .sort((a, b) => b.at - a.at);
+
+  const page = matching.slice(offset, offset + limit).map((row) => {
+    const rate = own[row.model] ?? own[`${row.provider}/${row.model}`] ?? priceOf({ provider: { id: row.provider } as never, model: row.model });
+    return {
+      at: row.at,
+      agent: row.agent,
+      model: `${row.provider}/${row.model}`,
+      provider: row.provider,
+      status: row.status,
+      ms: row.millis,
+      ttft: 0,
+      in: row.inTokens ?? 0,
+      out: row.outTokens ?? 0,
+      cache: row.cacheReadTokens ?? 0,
+      reasoning: row.reasoningTokens ?? 0,
+      cost: costOf(rate, { input: row.inTokens, output: row.outTokens, cacheRead: row.cacheReadTokens }),
+      priced: true,
+      source: "gateway",
+      kind: "",
+      session: "",
+      tier: "",
+      req: row.id,
+      attempts: row.attempts ?? [],
+    };
+  });
+
+  const totalIn = matching.reduce((sum, row) => sum + (row.inTokens ?? 0), 0);
+  const totalOut = matching.reduce((sum, row) => sum + (row.outTokens ?? 0), 0);
+  return json({
+    rows: page,
+    total: matching.length,
+    offset,
+    limit,
+    from,
+    to,
+    summary: { calls: matching.length, in: totalIn, out: totalOut },
+    // The page's "day" strip reads the same rows for one day at a time.
+    day: {},
+  });
+}
+
 /** `model-price?model=` and `POST model-price`: what a model costs, and the operator's own rate. */
 export async function modelPriceRoute(env: Env, req: Request, url: URL, isAdmin = false): Promise<Response> {
   const stored = ((await env.store.get("prices.json").catch(() => undefined)) as Record<string, { input: number; output: number; cacheRead?: number }> | undefined) ?? {};

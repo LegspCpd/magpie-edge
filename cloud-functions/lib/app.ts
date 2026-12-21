@@ -18,7 +18,7 @@ import { BUILTINS, featuresList, pluginState } from "./plugins.js";
 import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugins } from "./vendors/accounts.js";
 import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
 import { groupAction, groupsListRoute } from "./groupsapi.js";
-import { heatmapRoute, modelPriceRoute, usageAction } from "./usageapi.js";
+import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "./usageapi.js";
 import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { maskingRoute } from "./maskingapi.js";
@@ -229,6 +229,22 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     await (await import("./settings.js")).saveSettings(env.store, next);
     return json(featuresList(next));
   }
+  if (req.method === "POST" && path === "/api/plugins/off") {
+    // The Plugins page switches a vendor plugin off (and on again).
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change plugins" }, 403);
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: { message: body.message } }, body.status);
+    const input = body.value as { spec?: unknown; off?: unknown };
+    const spec = typeof input.spec === "string" ? input.spec : "";
+    if (!spec) return json({ error: "no plugin named" }, 400);
+    const settings = await loadSettings(env);
+    const off = { ...((settings["pluginsOff"] ?? {}) as Record<string, boolean>) };
+    if (input.off === true) off[spec] = true;
+    else delete off[spec];
+    const next = { ...settings, pluginsOff: off } as typeof settings;
+    await (await import("./settings.js")).saveSettings(env.store, next);
+    return json({ plugins: Object.keys(off), jsRoutings: [] });
+  }
   if (req.method === "GET" && path === "/api/plugins/agents") {
     // Agent plugins: none, this deployment installs no agents.
     return json([]);
@@ -290,6 +306,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "GET" && (path === "/api/usage/heatmap" || path === "/api/usage/heatmap/")) {
     const own = ((await env.store.get("prices.json").catch(() => undefined)) as Record<string, { input: number; output: number; cacheRead?: number }> | undefined) ?? {};
     return heatmapRoute({ recent: (limit) => recentRows(env, limit) }, url, own);
+  }
+  if (req.method === "GET" && path === "/api/usage/requests") {
+    const own = ((await env.store.get("prices.json").catch(() => undefined)) as Record<string, { input: number; output: number; cacheRead?: number }> | undefined) ?? {};
+    return usageRequestsRoute({ recent: (limit) => recentRows(env, limit) }, url, own);
   }
   if (path === "/api/model-price") {
     return modelPriceRoute(env, req, url, isAdmin(env, caller));

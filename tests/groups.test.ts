@@ -235,3 +235,32 @@ describe("a deletion and the record of it", () => {
     expect(res.status).toBe(503);
   });
 });
+
+describe("the Usage page's request table", () => {
+  it("pages the ledger, filtered, with the row fields the table draws", async () => {
+    const store = new MemoryStore();
+    await store.put("usage/index.json", ["a", "b", "c"]);
+    await store.put("usage/row/a.json", { id: "a", at: Date.UTC(2026, 11, 20, 9), agent: "claude", provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1000, outTokens: 100, cacheReadTokens: 0, millis: 900 });
+    await store.put("usage/row/b.json", { id: "b", at: Date.UTC(2026, 11, 20, 10), agent: "codex", provider: "deepseek", model: "deepseek-v4-pro", status: 500, inTokens: 5, outTokens: 0, cacheReadTokens: 0, millis: 40 });
+    await store.put("usage/row/c.json", { id: "c", at: Date.UTC(2026, 11, 19, 10), agent: "claude", provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 2, outTokens: 2, cacheReadTokens: 0, millis: 10 });
+
+    const page = await call("/api/usage/requests?limit=2&offset=0", {}, store, CLIENT);
+    const body = (await page.json()) as Record<string, any>;
+    expect(res_status(page)).toBe(200);
+    expect(body.total).toBe(3);
+    expect(body.rows).toHaveLength(2);
+    // Newest first, and a row carries what the table draws.
+    expect(body.rows[0].at).toBeGreaterThan(body.rows[1].at);
+    expect(body.rows[0]).toMatchObject({ agent: "codex", model: "deepseek/deepseek-v4-pro", status: 500, ms: 40 });
+    expect(body.summary.calls).toBe(3);
+
+    const onlyClaude = await call("/api/usage/requests?agent=claude", {}, store, CLIENT);
+    const filtered = (await onlyClaude.json()) as Record<string, any>;
+    expect(filtered.total).toBe(2);
+    expect(filtered.rows.every((row: { agent: string }) => row.agent === "claude")).toBe(true);
+  });
+});
+
+function res_status(res: Response): number {
+  return res.status;
+}

@@ -266,12 +266,14 @@ export const UI_SERVED: readonly string[] = [
   "groups/found",
   "groups/history",
   "usage/heatmap",
+  "usage/requests",
   "model-price",
   "settings/*",
   "plugins/builtin",
   "plugins/agents",
   "plugin-pages",
   "plugins/npm",
+  "plugins/off",
   "gateway/call",
   "masking/allow",
   "masking/clear",
@@ -292,5 +294,5 @@ export const UI_SERVED: readonly string[] = [
 ];
 
 /** The paths in `UI_SERVED` that answer a POST rather than a GET. */
-export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings", "plugins/builtin", "masking/allow", "masking/clear", "masking/import", "masking/preview", "groups/save", "provider/save", "provider/delete", "provider/test", "provider/detect", "provider/move", "accounts/import",
+export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings", "plugins/builtin", "plugins/off", "masking/allow", "masking/clear", "masking/import", "masking/preview", "groups/save", "provider/save", "provider/delete", "provider/test", "provider/detect", "provider/move", "accounts/import",
   "groups/delete", "groups/pick", "groups/arrange", "groups/preview", "groups/found", "groups/history"];
