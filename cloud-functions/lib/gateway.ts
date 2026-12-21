@@ -30,6 +30,8 @@ export interface Catalog {
   providers: Provider[];
   groups: Group[];
   keys: GatewayKey[];
+  /** The vendor plugins the operator switched off, for the renewal path. */
+  pluginsOff?: Record<string, boolean>;
 }
 
 export interface Caller {
@@ -67,6 +69,14 @@ export async function handleCompletion(
     return errorResponse(from, 403, `this key may not use ${ir.model}`, "permission_error");
   }
 
+  // A sign-in about to expire is renewed here, on the path that uses it — and
+  // before the model is resolved, so the candidate carries the new token
+  // rather than the one the vendor just refused.
+  const refreshed = await refreshAccounts(env.store, env, catalog.pluginsOff ?? {}).catch(() => ({ saved: 0, errors: [] as string[] }));
+  if (refreshed.saved > 0) {
+    const again = await import("./config.js").then((module) => module.loadCatalog(env)).catch(() => undefined);
+    if (again) catalog = again;
+  }
   const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
 
   // A plugin that rewrites the request runs once, before any candidate sees
@@ -87,16 +97,6 @@ export async function handleCompletion(
     // A settings file that cannot be read means the defaults, never "run the
     // plugin anyway".
     replyHooks = [];
-  }
-
-  // A sign-in about to expire is renewed here, on the path that uses it, and
-  // not on every catalog load: an anonymous request to /v1/models must not
-  // reach a vendor's token endpoint (or wait on one).
-  const refreshed = await refreshAccounts(env.store, env).catch(() => ({ saved: 0, errors: [] as string[] }));
-  if (refreshed.saved > 0) {
-    // The renewed provider is the one this request routes to.
-    const again = await import("./config.js").then((module) => module.loadCatalog(env)).catch(() => undefined);
-    if (again) catalog = again;
   }
 
   if (resolved.targets.length === 0) return errorResponse(from, 404, resolved.error ?? `no provider serves ${ir.model}`);

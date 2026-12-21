@@ -736,3 +736,14 @@ describe("a provider listed as unmasked", () => {
     expect(sent).toContain("sk-live-abcdef123456");
   });
 });
+
+describe("a rule that matches the start of a token", () => {
+  it("does not win over the pattern that covers the whole of it", () => {
+    const masks = new Map<string, string>();
+    const key = maskText("key sk-live-abcdef123456 here", masks, [], ["sk-live"]);
+    expect(key).not.toContain("abcdef123456");
+
+    const email = maskText("mail bob@example.com now", masks, [], ["bob"]);
+    expect(email).not.toContain("example.com");
+  });
+});

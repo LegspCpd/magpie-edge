@@ -300,3 +300,68 @@ describe("a switched-off vendor's sign-in", () => {
     expect(catalog.providers.some((provider) => provider.id === "grok")).toBe(false);
   });
 });
+
+describe("a renewal on the request path", () => {
+  it("routes the renewed token, not the expired one", async () => {
+    const store = new MemoryStore();
+    const now = Date.now();
+    await importAccount(store, { vendor: "factory", key: "old-token", refreshToken: "r1", expiresAt: now - 1000 }, now);
+
+    const seen: { url: string; auth: string }[] = [];
+    const upstream = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seen.push({ url, auth: headers.get("authorization") ?? "" });
+      if (url.includes("workos.com")) {
+        return new Response(JSON.stringify({ access_token: "new-token", refresh_token: "r2", expires_in: 3600 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const res = await handle({
+      request: new Request("https://gw.example/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "factory/claude-fable-5.2", max_tokens: 10, messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY },
+      store,
+      upstream,
+    });
+    expect(res.status).toBe(200);
+    // The vendor was asked with the renewed token.
+    const vendorCall = seen.find((call) => call.url.includes("factory.ai"));
+    expect(vendorCall?.auth).toBe("Bearer new-token");
+  });
+
+  it("does not renew a vendor that is switched off", async () => {
+    const store = new MemoryStore();
+    const now = Date.now();
+    await importAccount(store, { vendor: "factory", key: "old", refreshToken: "r1", expiresAt: now - 1000 }, now);
+    await store.put("settings.json", { pluginsOff: { factory: true } });
+
+    const seen: string[] = [];
+    const upstream = (async (input: string | URL | Request) => {
+      seen.push(String(input));
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await handle({
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store,
+      upstream,
+    });
+    expect(seen.some((url) => url.includes("workos.com"))).toBe(false);
+  });
+});

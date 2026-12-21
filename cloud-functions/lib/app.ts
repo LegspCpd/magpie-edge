@@ -100,7 +100,22 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // A read is answered from the instance's own memory; only a write needs a
   // store that keeps it. Two POSTs read and never write (a key's secret, a
   // masking preview), and they answer as before.
-  const readOnlyPost = path === "/api/caller-keys/copy-key" || path === "/api/masking/preview";
+  // POSTs that only read: a key's secret, a masking preview, a provider's
+  // test or detection, a group's preview or history. None of them writes, so
+  // a deployment with no persistent store answers them as before.
+  const readOnlyPost =
+    path === "/api/caller-keys/copy-key" ||
+    path === "/api/masking/preview" ||
+    path === "/api/provider/test" ||
+    path === "/api/provider/detect" ||
+    path === "/api/provider/models" ||
+    path === "/api/provider/key" ||
+    path === "/api/groups/preview" ||
+    path === "/api/groups/history" ||
+    path === "/api/groups/found" ||
+    path === "/api/groups/defaults" ||
+    path === "/api/groups/first" ||
+    path === "/api/groups/ofone";
   const writes =
     req.method !== "GET" && req.method !== "HEAD" && !readOnlyPost && WRITE_PATHS.some((prefix) => path.startsWith(prefix));
   if (env.store.persistent === false && writes) {

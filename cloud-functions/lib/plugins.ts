@@ -257,7 +257,18 @@ export function maskText(
   allow: readonly string[] = [],
   rules: readonly string[] = [],
 ): string {
-  const sources = [...rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0).sort((a, b) => b.length - a.length).map(escapeRegExp), ...SECRET_PATTERNS.map((pattern) => pattern.source)];
+  // The built-in patterns come first: an alternation takes the first
+  // alternative that matches at a position, and a rule matching the start of
+  // a token (`sk-live`) must not win over the pattern that would have caught
+  // the whole of it. The rules follow, longest first.
+  const sources = [
+    ...SECRET_PATTERNS.map((pattern) => pattern.source),
+    ...rules
+      .map((rule) => rule.trim())
+      .filter((rule) => rule.length > 0)
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExp),
+  ];
   if (sources.length === 0) return text;
   const combined = new RegExp(sources.join("|"), "gi");
   return text.replace(combined, (match) => {
