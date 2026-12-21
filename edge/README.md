@@ -292,8 +292,17 @@ package holds and answers what it declared:
 
 The frame has an origin of its own (a sandbox), so its files are served
 without the session and read across origins; every read goes back through the
-window, which is the only part holding one. A page whose package is not
-published stays listed in Discover and is not drawn.
+window, which is the only part holding one.
+
+Twenty-two of the registry's pages have no published package at all, so there
+is no code to serve; what each of them *does* is a view over this deployment's
+data, and each is drawn here (`lib/pagepack.ts`, read through
+`lib/pagereads.ts`): a day card, a usage board, account usage, agent office,
+agent console, coding daily, harness weight, contributors, skill usage, model
+pricing, model fingerprint, free tokens, model quota, the fleet, the MCP tools,
+window warmup, a model bench, a chat, billing, a UA switcher and a Feishu
+sidebar. A package the market names and someone publishes wins over the drawn
+page of the same name.
 
 ## The marketplace's middleware, ported
 

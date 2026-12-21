@@ -32,6 +32,7 @@ computer itself (a terminal, a tray, a native binary); the page says so.
 | Budget per key | **Here** — `lib/budget.ts` |
 | OTLP traces | **Here** — `lib/otlp.ts` |
 | Search (a provider that cannot search, answered by a search API) | **Here** — `lib/searchapi.ts` (Tavily, Brave, Exa, Jina, SearXNG) and a `web_search` tool on the MCP server |
+| The twenty-two community pages nobody published (a day card, a usage board, account usage, agent office, agent console, coding daily, harness weight, contributors, skill usage, model pricing, fingerprint, free tokens, quota, fleet, MCP tools, warmup, bench, chat, billing, UA switcher, Feishu sidebar) | **Here** — drawn by `lib/pagepack.ts` over `lib/pagereads.ts` |
 | A community page plugin: its HTML in a sandboxed frame, its tab in the sidebar, the reads it declared | **Here** — `lib/pluginhost.ts`, `lib/pagebridge.ts`, served from the package through a mirror |
 | A community tool plugin: its tools in the MCP server every agent shares | **Here** — `lib/calctool.ts` (calc), `lib/toolpack.ts` (winfetch, specstream, skills, memorysql, layerfs, modellens, goanyapi), `lib/searchapi.ts` (search1api, searchapi, dots) |
 | A community subscription plugin: the account's endpoint and credential, the models it lists, the routing | **Here** — `lib/pluginproviders.ts`; the eleven bespoke adapters keep `lib/vendors/` |

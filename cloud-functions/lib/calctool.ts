@@ -9,6 +9,13 @@
  * actually asks for.
  */
 
+/** The three tools this plugin contributes, as the MCP server lists them. */
+export const CALC_TOOLS = [
+  { name: "calculate", description: "Work out exact arithmetic, e.g. (1+2)*3 or 2^10 or sqrt(2)" },
+  { name: "convert_units", description: "Convert a value between units of length, mass, data, time or temperature" },
+  { name: "date_math", description: "Whole days between two YYYY-MM-DD dates, or a date moved by days" },
+] as const;
+
 /** A unit as a multiple of its family's base unit, offset for the affine ones (temperatures). */
 interface Unit {
   family: string;

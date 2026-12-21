@@ -62,8 +62,11 @@ describe("a hosted page plugin", () => {
     const answer = await call("/api/plugin-pages");
     expect(answer.status).toBe(200);
     const pages = (await answer.json()) as Record<string, unknown>[];
-    expect(pages).toHaveLength(1);
-    expect(pages[0]).toMatchObject({
+    // The published package, and the twenty-two pages this deployment draws
+    // itself (`lib/pagepack.ts`).
+    expect(pages.length).toBe(23);
+    const usage = pages.find((page) => page["key"] === "plugin-page-usage");
+    expect(usage).toMatchObject({
       key: "plugin-page-usage",
       title: "Usage glance",
       titles: { zh: "用量速览" },
@@ -71,6 +74,22 @@ describe("a hosted page plugin", () => {
       reads: ["usage:summary"],
       url: `/plugin-hosting/@magpie-community~page-usage/page/index.html`,
     });
+    const drawn = pages.find((page) => page["key"] === "plugin-page-day-card");
+    expect(drawn).toMatchObject({ title: "Day card", spec: "@magpie-community/page-day-card" });
+    expect(drawn!["reads"]).toContain("usage:day");
+  });
+
+  it("draws a page of its own for a package nobody published", async () => {
+    const html = await call("/plugin-hosting/@magpie-community~page-day-card/index.html");
+    expect(html.status).toBe(200);
+    expect(html.headers.get("content-type")).toContain("text/html");
+    const body = await html.text();
+    expect(body).toContain('data-kind="usage:day"');
+    expect(body).toContain("_magpie/bridge.js");
+
+    const script = await call("/plugin-hosting/@magpie-community~page-day-card/app.js");
+    expect(script.status).toBe(200);
+    expect(await script.text()).toContain("magpie.read");
   });
 
   it("serves the page's own files and the bridge its HTML asks for", async () => {

@@ -20,7 +20,9 @@ import { loadCatalog } from "./config.js";
 import { costOf, priceOf } from "./pricing.js";
 import { recentRows } from "./usage.js";
 import { BRIDGE_JS } from "./pagebridge.js";
+import { PACK_PAGES, PACK_PAGE_JS, packPageHtml } from "./pagepack.js";
 import { registry } from "./marketplace.js";
+import { packRead } from "./pagereads.js";
 
 const SPECS = "pluginhost/specs.json";
 const OPTIONS = "pluginhost/options.json";
@@ -45,6 +47,8 @@ export interface PageSpec {
   keepAlive: boolean;
   replaces: string;
   at: number;
+  /** True for a page this deployment draws itself, from `lib/pagepack.ts`. */
+  pack?: boolean;
 }
 
 /** A page the window draws: the entry `/api/plugin-pages` answers. */
@@ -182,6 +186,25 @@ async function resolvePages(env: Env): Promise<Specs> {
     if (held && now - held.at < SIX_HOURS) fresh[spec] = held;
     else stale.push(spec);
   }
+  // The pages this deployment draws itself: a package the market lists and
+  // nobody published is one of these.
+  for (const [pkg, page] of Object.entries(PACK_PAGES)) {
+    if (fresh[pkg]) continue;
+    fresh[pkg] = {
+      package: pkg,
+      version: "edge",
+      title: page.title,
+      titles: page.titles,
+      file: "index.html",
+      icon: "",
+      reads: page.reads,
+      options: {},
+      keepAlive: false,
+      replaces: "",
+      at: now,
+      pack: true,
+    };
+  }
   if (stale.length > 0) {
     const read = await Promise.allSettled(stale.map((spec) => specOf(env, spec)));
     for (const [at, spec] of stale.entries()) {
@@ -192,7 +215,7 @@ async function resolvePages(env: Env): Promise<Specs> {
       if (found) fresh[spec] = found;
     }
     const keep: Specs = {};
-    for (const spec of wanted) if (fresh[spec]) keep[spec] = fresh[spec];
+    for (const spec of [...wanted, ...Object.keys(PACK_PAGES)]) if (fresh[spec]) keep[spec] = fresh[spec];
     await env.store.put(SPECS, keep).catch(() => undefined);
     held = { specs: keep, at: now };
     return keep;
@@ -281,6 +304,26 @@ export async function serveHostedFile(env: Env, rest: string): Promise<Response>
   const specs = await resolvePages(env);
   const page = specs[spec];
   if (!page) return json({ error: `no page package ${spec} is served here` }, 404);
+  if (page.pack) {
+    if (path === "app.js") {
+      return new Response(PACK_PAGE_JS, {
+        status: 200,
+        headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" },
+      });
+    }
+    if (path === "index.html" || path === "") {
+      return new Response(packPageHtml(spec), {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+          "access-control-allow-origin": "*",
+        },
+      });
+    }
+    return json({ error: `no file ${path} in ${spec}` }, 404);
+  }
   const file = await fileOf(env, page, path);
   if (!file) return json({ error: `no file ${path} in ${spec}` }, 404);
   const headers: Record<string, string> = {
@@ -447,8 +490,11 @@ export async function pageReadRoute(env: Env, req: Request): Promise<Response> {
         })),
       );
     }
-    default:
-      return json({ error: `this deployment cannot answer ${read}` }, 501);
+    default: {
+      // The reads a page this deployment draws asks for (`lib/pagepack.ts`).
+      const pack = await packRead(env, read, params, true);
+      return json(pack.body, pack.status);
+    }
   }
 }
 
