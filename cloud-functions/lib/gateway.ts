@@ -460,10 +460,11 @@ async function record(
     session,
   };
   await recordUsage(env, row);
-  // A collector the operator named gets the span; it is never waited on.
+  // A collector the operator named gets the span, and the reply does not wait
+  // for it: a slow collector must not hold a turn.
   try {
     const endpoint = exporterOf(env, (await loadSettings(env)) as Record<string, unknown>);
-    if (endpoint) await exportSpan(env, endpoint, row);
+    if (endpoint) void exportSpan(env, endpoint, row);
   } catch {
     // A settings file that cannot be read means no export, not a failed turn.
   }

@@ -4,11 +4,13 @@
  * magpie's `artifact` package keeps such a page in a file under the data folder
  * and serves it from the gateway (`/artifacts/<ref>`), sandboxed. A deployment
  * has Blob and a URL, which is all a page needs: `POST /api/artifacts` stores
- * one, `/a/<ref>` serves it with a sandbox that gives it its own origin's
- * powers and nothing of the gateway's, and `GET /api/artifacts` lists them.
+ * one, `/a/<ref>` serves it, and `GET /api/artifacts` lists them.
  *
- * The page is served with a strict policy: no cookies reach it, it may not be
- * framed by another site, and its own scripts run only from its own document.
+ * The page is served in a sandbox with no same-origin power: `sandbox
+ * allow-scripts` alone gives it an opaque origin, so its script cannot read the
+ * operator's cookie, call `/api/*` as them, or reach the deployment's storage —
+ * which it could otherwise do from this origin, where `/boot.js?key=` sets the
+ * `magpie_key` cookie the API reads.
  */
 import { json, readJson } from "./http.js";
 import type { Env } from "./types.js";
@@ -89,10 +91,13 @@ export async function servePage(env: Env, ref: string): Promise<Response> {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      // Its own document's scripts only, no plugins, no framing, no origin
-      // powers beyond what it needs to draw itself.
-      "content-security-policy": "default-src 'none'; img-src data: blob: https:; style-src 'unsafe-inline' https:; script-src 'unsafe-inline' https:; font-src data: https:; connect-src https: blob: data:",
+      // An opaque origin: the page may draw itself, and it is nobody's
+      // signed-in session. No cookie is sent to it with `sandbox` either,
+      // since the document has no origin to send one for.
+      "content-security-policy":
+        "sandbox allow-scripts allow-popups allow-forms; default-src 'none'; img-src data: blob: https:; style-src 'unsafe-inline' https:; script-src 'unsafe-inline' https:; font-src data: https:; connect-src https: blob: data:; frame-ancestors 'none'",
       "x-frame-options": "DENY",
+      "cross-origin-opener-policy": "same-origin",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
     },

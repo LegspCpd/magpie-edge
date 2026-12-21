@@ -70,6 +70,8 @@ describe("a published page", () => {
     const page = await call(made.url, {}, store);
     expect(page.status).toBe(200);
     expect(await page.text()).toBe("<h1>hi</h1>");
+    // An opaque origin: the page cannot act as the operator's session.
+    expect(page.headers.get("content-security-policy")).toContain("sandbox allow-scripts");
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(page.headers.get("x-frame-options")).toBe("DENY");
 
@@ -78,6 +80,12 @@ describe("a published page", () => {
 
     const denied = await call("/api/artifacts", { method: "POST", body: JSON.stringify({ html: "<b>x</b>" }) }, store);
     expect(denied.status).toBe(403);
+
+    // A deployment that keeps nothing refuses the page rather than losing it.
+    const memoryOnly = new MemoryStore();
+    (memoryOnly as { persistent?: boolean }).persistent = false;
+    const refused = await call("/api/artifacts", { method: "POST", body: JSON.stringify({ html: "<b>x</b>" }) }, memoryOnly, ADMIN);
+    expect(refused.status).toBe(503);
   });
 });
 
@@ -135,5 +143,44 @@ describe("the one MCP server", () => {
 
     const denied = (await (await call("/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "memory_add", arguments: { text: "x" } } }) }, store, KEY)).json()) as Record<string, any>;
     expect(denied.result.isError).toBe(true);
+  });
+});
+
+describe("a slow collector", () => {
+  it("does not hold the reply", async () => {
+    const store = new MemoryStore();
+    let released: (() => void) | undefined;
+    const upstream = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/v1/traces")) {
+        // A collector that never answers in time.
+        await new Promise<void>((resolve) => {
+          released = resolve;
+          setTimeout(resolve, 300);
+        });
+        return new Response("{}", { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const started = Date.now();
+    const res = await handle({
+      now: () => NOW,
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test", OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example" },
+      store,
+      upstream,
+    });
+    released?.();
+    expect(res.status).toBe(200);
+    // The reply did not wait on the collector's answer.
+    expect(Date.now() - started).toBeLessThan(250);
   });
 });

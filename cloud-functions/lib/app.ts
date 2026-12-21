@@ -50,6 +50,7 @@ const WRITE_PATHS = [
   "/api/plugins/builtin",
   "/api/memory",
   "/api/sync/",
+  "/api/artifacts",
   "/api/plugins/off",
 ];
 

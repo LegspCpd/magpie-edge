@@ -44,7 +44,9 @@ async function store(env: Record<string, string | undefined>): Promise<Store> {
     }
     // A database was named and could not be used: answering from Blob would
     // hide a misconfiguration behind a deployment that looks like it works.
-    cachedStore = new RefusingStore(`DATABASE_URL is set but is not a usable Postgres URL (expected postgres:// or postgresql://): ${database.slice(0, 24)}…`);
+    // The reason is kept for the operator's own reads (a store-status route),
+    // never put into a response: a URL can carry a password.
+    cachedStore = new RefusingStore("the deployment's database is not usable: DATABASE_URL must be a postgres:// or postgresql:// URL");
     return cachedStore;
   }
   try {
