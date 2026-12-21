@@ -15,6 +15,11 @@ import type { Store } from "./lib/types.js";
 interface EdgeOneContext {
   request: Request;
   env?: Record<string, string | undefined>;
+  /**
+   * A store the harness provides (`edge/scripts/dev.mjs` keeps one on disk, so
+   * a local run persists what it is told, as the deployment's own store does).
+   */
+  store?: Store;
   params?: Record<string, string>;
   clientIp?: string;
   geo?: unknown;
@@ -110,7 +115,7 @@ export async function onRequest(context: EdgeOneContext): Promise<Response> {
   const ctx: AppContext = {
     request: context.request,
     env: context.env ?? {},
-    store: await store(context.env ?? {}),
+    store: context.store ?? (await store(context.env ?? {})),
     // The platform's own "finish this after the reply" hook, when it has one.
     waitUntil: typeof context.waitUntil === "function" ? (promise: Promise<unknown>) => context.waitUntil!(promise) : undefined,
   };

@@ -140,7 +140,18 @@ runs it.
 Locally, `npm run check` is the same minute: typecheck, static audit, tests,
 build. `npm run dev` then serves the deployment on `http://127.0.0.1:3426` the
 way the platform does — `edge/dist/public` in front, the function behind it —
-and `npm run browse` walks every page of the UI in the local Chrome, failing on
+and `npm run verify` walks every switch this deployment offers over the API — each
+settings field, each built-in plugin, the masking switch and its effect, a
+middleware block, a subscription plugin's endpoint and its models, the page
+options, an agent's model, and the page files — and fails on any that does not
+take. `npm run settings` does the same through the window: it opens Settings
+and clicks every control on every tab, and fails on one that changes nothing.
+
+A dev run keeps its documents on disk (`.devstore/`), so a switch set here
+survives a restart and behaves as it does deployed; `MAGPIE_DEV_STORE=` moves
+it elsewhere.
+
+`npm run browse` walks every page of the UI in the local Chrome, failing on
 any console error or unreadable answer; `npm run shots` writes a screenshot per
 page.
 

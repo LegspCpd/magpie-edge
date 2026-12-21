@@ -58,6 +58,25 @@ const HONOURED = new Set([
   "alertChannels",
 ]);
 
+/**
+ * The pref a named endpoint writes: `settings/plain-names` is `plainNames`.
+ *
+ * The window posts a named preference as the body it would give the field
+ * (`{mode}`, `{on}`, `{value}`, or the field itself), so the value is looked
+ * for in that order and kept under the field's own name — which is what the
+ * page reads back when it draws the row again.
+ */
+const PREF_OF = (name: string): string => name.replace(/-([a-z0-9])/g, (_hit, letter: string) => letter.toUpperCase());
+
+const suffixOf = (mode: string): Record<string, boolean> => {
+  const clean = { plainNames: false, plainOwnNames: false, idNames: false, providerFirst: false };
+  if (mode === "off") return { ...clean, plainNames: true };
+  if (mode === "own") return { ...clean, plainOwnNames: true };
+  if (mode === "id") return { ...clean, idNames: true };
+  if (mode === "first") return { ...clean, providerFirst: true };
+  return clean;
+};
+
 export async function settingsAction(name: string, req: Request, env: Env, isAdmin: boolean): Promise<Response> {
   if (req.method === "GET") {
     // A few of these are reads (the guide text, a search key's presence).
@@ -69,7 +88,14 @@ export async function settingsAction(name: string, req: Request, env: Env, isAdm
 
   const patch = body.value && typeof body.value === "object" && !Array.isArray(body.value) ? { ...(body.value as Record<string, unknown>) } : {};
   // `settings/<name>` names the field it writes when the body does not.
-  if (Object.keys(patch).length === 0) patch[name] = true;
+  if (name && Object.keys(patch).length === 0) patch[name] = true;
+  if (name) {
+    const field = PREF_OF(name);
+    const value = patch[field] ?? patch["mode"] ?? patch["value"] ?? patch["on"] ?? (Object.keys(patch).length === 1 ? Object.values(patch)[0] : undefined);
+    if (value !== undefined && patch[field] === undefined) patch[field] = value;
+    // The naming mode is four flags the page reads, not one word.
+    if (name === "plain-names" && typeof value === "string") Object.assign(patch, suffixOf(value));
+  }
 
   const current = await loadSettings(env);
   const next = { ...current, ...patch } as Record<string, unknown>;

@@ -15,7 +15,7 @@
  * wants the same names).
  */
 import { createServer } from "node:http";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,50 @@ async function dotenv() {
   }
 }
 
+/**
+ * The store this run keeps, on disk.
+ *
+ * The platform binds a Blob store or a database; a local run has neither, and
+ * a store that keeps nothing in memory makes every switch in Settings answer
+ * "no persistent store bound" — which is a deployment's refusal, not a bug in
+ * the switch. So a dev run keeps the same documents in `.devstore/`, and the
+ * pages and plugins behave exactly as they do deployed.
+ */
+function fileStore(dir) {
+  const pathOf = (name) => path.join(dir, encodeURIComponent(name));
+  const decode = (file) => decodeURIComponent(path.basename(file));
+  return {
+    persistent: true,
+    async get(name) {
+      try {
+        return JSON.parse(await readFile(pathOf(name), "utf8"));
+      } catch {
+        return undefined;
+      }
+    },
+    async put(name, value) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(pathOf(name), JSON.stringify(value));
+    },
+    async append(name, rows) {
+      const current = await this.get(name);
+      await this.put(name, [...(Array.isArray(current) ? current : []), ...rows]);
+    },
+    async tail(name, limit) {
+      const current = await this.get(name);
+      return (Array.isArray(current) ? current : []).slice(-limit).reverse();
+    },
+    async list(prefix) {
+      try {
+        const files = await readdir(dir);
+        return files.map(decode).filter((name) => name.startsWith(prefix)).sort();
+      } catch {
+        return [];
+      }
+    },
+  };
+}
+
 async function main() {
   await dotenv();
   if (!existsSync(bundle)) {
@@ -58,6 +102,8 @@ async function main() {
     process.exit(1);
   }
   const { onRequest } = await import(`file://${bundle.replace(/\\/g, "/")}`);
+  // `.devstore/` beside the repository, unless the run names its own.
+  const store = fileStore(path.resolve(root, process.env["MAGPIE_DEV_STORE"] ?? ".devstore"));
 
   const server = createServer(async (incoming, outgoing) => {
     const url = new URL(incoming.url ?? "/", `http://127.0.0.1:${port}`);
@@ -79,7 +125,7 @@ async function main() {
       headers: incoming.headers,
       body: incoming.method === "GET" || incoming.method === "HEAD" ? undefined : body,
     });
-    const response = await onRequest({ request, env: process.env });
+    const response = await onRequest({ request, env: process.env, store });
     outgoing.writeHead(response.status, Object.fromEntries(response.headers));
     if (response.body) {
       const reader = response.body.getReader();
@@ -93,6 +139,7 @@ async function main() {
   });
 
   server.listen(port, "127.0.0.1", () => {
+    console.log(`  store · ${path.resolve(root, process.env["MAGPIE_DEV_STORE"] ?? ".devstore")}`);
     const keys = process.env["MAGPIE_KEYS"] ? "keys set" : "no MAGPIE_KEYS: the gateway will refuse every turn";
     const account = process.env["MAGPIE_ADMIN_PASSWORD"] ? "admin login on" : "no admin account: the pages answer key holders";
     console.log(`  magpie-edge · http://127.0.0.1:${port} · ${keys} · ${account}`);

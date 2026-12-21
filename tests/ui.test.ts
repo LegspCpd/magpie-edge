@@ -136,13 +136,13 @@ describe("settings", () => {
 });
 
 describe("plugins", () => {
-  it("lists the built-ins and says which cannot run on a server", async () => {
+  it("lists the built-ins, each one run here", async () => {
     const res = await get("/api/plugins");
     const body = (await res.json()) as Record<string, any>;
     const byId = new Map<string, Record<string, any>>(body.plugins.map((plugin: Record<string, any>) => [plugin.id as string, plugin]));
-    expect(byId.get("redact")?.unavailable).toBeUndefined();
-    expect(byId.get("library")?.unavailable).toContain("machine");
-    expect(byId.get("sessions")?.unavailable).toContain("machine");
+    // The Library and the Sessions are served from the store and the ledger
+    // now, so neither is a row that cannot run.
+    for (const id of ["redact", "library", "sessions"]) expect(byId.get(id)?.unavailable, id).toBeUndefined();
   });
 
   it("masks a secret and puts it back", () => {
@@ -303,14 +303,15 @@ describe("the Settings page's switches", () => {
 });
 
 describe("the Plugins page's features", () => {
-  it("lists a feature per plugin, with the machine-only ones off and why", async () => {
+  it("lists a feature per plugin, and every one of them is here", async () => {
     const res = await get("/api/plugins/builtin");
     const body = (await res.json()) as Record<string, any>[];
     const byId = new Map(body.map((feature) => [feature.id, feature]));
     expect(byId.get("redact")?.on).toBe(true);
-    // A page with nothing behind it on a server is off and says why.
-    expect(byId.get("library")).toMatchObject({ on: false });
-    expect(byId.get("library")?.broken).toContain("machine");
+    // The Library reads this deployment's store, so its row is on and nothing
+    // is said about a machine.
+    expect(byId.get("library")).toMatchObject({ on: true });
+    expect(byId.get("library")?.broken).toBeFalsy();
   });
 
   it("keeps what the operator switched", async () => {
@@ -339,7 +340,18 @@ describe("the Plugins page's features", () => {
 
 describe("the masking page and a provider's APIs", () => {
   it("previews what a request would carry, without returning the secret", async () => {
-    const res = await post("/api/masking/preview", { text: "key sk-live-abcdef123456 and a@b.co" }, { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN });
+    const store = new MemoryStore();
+    await store.put("settings.json", { maskSecrets: true });
+    const res = await handle({
+      request: new Request("https://gw.example/api/masking/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ text: "key sk-live-abcdef123456 and a@b.co" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+      upstream: (async () => new Response("{}")) as unknown as typeof fetch,
+    });
     const body = (await res.json()) as Record<string, any>;
     expect(body.text).not.toContain("sk-live-abcdef123456");
     expect(body.text).toContain("magpie:");
@@ -678,6 +690,16 @@ describe("the operator's own masking rules", () => {
       store,
     });
     expect(((await wrote.json()) as Record<string, any>).rules).toEqual(["Project-X"]);
+    // A rule masks while masking is on: the switch is the `redact` row.
+    await handle({
+      request: new Request("https://gw.example/api/settings", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ maskSecrets: true }),
+      }),
+      env,
+      store,
+    });
 
     const res = await handle({
       request: new Request("https://gw.example/api/masking/preview", {

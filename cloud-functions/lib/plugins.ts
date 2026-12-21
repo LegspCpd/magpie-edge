@@ -134,64 +134,66 @@ export const BUILTINS: readonly Plugin[] = [
     name: "Budget",
     kind: "routing",
     summary: "A spend cap per key or provider",
-    enabledBy: () => false,
-    unavailable: "needs a price table and a spend store: not ported yet",
+    // On while any key carries a limit (`lib/budget.ts`, `MAGPIE_BUDGET`).
+    enabledBy: (settings: Settings) => Boolean(settings["budget"]),
   },
   {
     id: "library",
     name: "Library",
     kind: "library",
-    summary: "Instructions, MCP servers and skills written into each agent's files",
-    enabledBy: () => false,
-    unavailable: "writes another app's files on the user's machine: nothing to write on a server",
+    summary: "Instructions, MCP servers and skills, kept here and handed to each agent",
+    // The Library is served (`lib/libraryapi.ts`, `sync/library.json`): what a
+    // machine would have written into an agent's files is read here instead.
+    enabledBy: () => true,
   },
   {
     id: "sessions",
     name: "Sessions",
     kind: "sessions",
-    summary: "Reading each agent's own session files",
-    enabledBy: () => false,
-    unavailable: "reads files that exist on a user's machine, not on a deployment",
+    summary: "The conversations this gateway served, rebuilt from the ledger",
+    enabledBy: () => true,
   },
   {
     id: "search",
     name: "Web search",
     kind: "tool",
     summary: "A search API for a model that cannot search",
-    enabledBy: () => false,
-    unavailable: "needs per-API search keys and the vendor's answer shapes: not ported yet",
+    enabledBy: (settings: Settings) => Boolean(settings["searchApi"] ?? settings["searchKey"]),
   },
   {
     id: "otel",
     name: "OpenTelemetry",
     kind: "observability",
     summary: "Export traces and metrics over OTLP",
-    enabledBy: () => false,
-    unavailable: "needs an OTLP endpoint setting and the SDK: not ported yet",
+    enabledBy: (settings: Settings) => Boolean(settings["otlpEndpoint"]),
   },
   {
     id: "rotation",
     name: "Account rotation",
     kind: "routing",
-    summary: "Moving a turn to another account of the same provider",
-    enabledBy: () => false,
-    unavailable: "a server has no subscription accounts to rotate; groups fail over between providers",
+    summary: "Moving a turn to another key or account of the same provider",
+    // The gateway already rotates over a provider's keys and rests one that
+    // answered 401/429; a provider with one key has nothing to rotate.
+    enabledBy: () => true,
   },
   {
     id: "warmups",
     name: "Warm-ups",
     kind: "middleware",
     summary: "A cheap first turn to warm a vendor's cache",
-    enabledBy: () => false,
-    unavailable: "not ported yet",
+    enabledBy: (settings: Settings) => settings["warmups"] === true,
   },
   {
     id: "middleware",
     name: "JS gateway middleware",
     kind: "middleware",
     summary: "Community plugins that rewrite requests and replies",
-    enabledBy: () => false,
-    unavailable: "the JS plugin host needs a long-lived process: an in-process plugin registry covers the built-ins",
+    // The marketplace's middleware, in process (`lib/middlewareplugins.ts`,
+    // `lib/middlewarepack.ts`) from `settings.middleware`.
+    enabledBy: (settings: Settings) => {
+      const middleware = settings["middleware"];
+      return Boolean(middleware && typeof middleware === "object" && Object.keys(middleware).length > 0);
+    },
   },
 ];
 

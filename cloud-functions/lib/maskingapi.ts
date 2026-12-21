@@ -74,6 +74,9 @@ export async function maskingRoute(action: string, req: Request, env: Env, isAdm
       const body = await readJson(req);
       if (!body.ok) return json({ error: body.message }, body.status);
       const text = String((body.value as Record<string, unknown>).text ?? "");
+      // Masking is the `redact` switch: with it off a request goes as it came,
+      // and the preview says so rather than showing what would have been hidden.
+      if (settings["maskSecrets"] !== true) return json({ text, masked: 0, found: [], allow, off: true });
       const masks = new Map<string, string>();
       const masked = maskText(text, masks, allowWords(settings), ruleWords(settings));
       return json({

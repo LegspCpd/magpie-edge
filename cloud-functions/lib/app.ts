@@ -66,6 +66,7 @@ const WRITE_PATHS = [
   "/api/plugins/off",
   "/api/plugins/provider",
   "/api/agents/",
+  "/api/sessions/reads",
 ];
 
 export interface AppContext {
@@ -705,6 +706,32 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (path === "/api/memory" || path.startsWith("/api/memory/")) {
     return memoryRoute(env, req, url, admin);
+  }
+
+  // Which agents' own session history the window may read. A deployment keeps
+  // none of an agent's files, so the rows are the agents it knows and the
+  // choice is kept for whoever runs them.
+  if (path === "/api/sessions/reads") {
+    let settings = await loadSettings(env);
+    let held = (settings["sessionReads"] ?? {}) as { asked?: unknown; all?: unknown; agents?: unknown };
+    if (req.method === "POST" && admin) {
+      const body = await readJson(req);
+      if (!body.ok) return json({ error: body.message }, body.status);
+      const input = (body.value ?? {}) as { all?: unknown; agents?: unknown };
+      const chosen = (held.agents && typeof held.agents === "object" ? held.agents : {}) as Record<string, boolean>;
+      const agents = { ...chosen, ...((input.agents && typeof input.agents === "object" ? input.agents : {}) as Record<string, boolean>) };
+      const next = { asked: true, all: input.all === true ? true : held.all === true, agents };
+      await (await import("./settings.js")).saveSettings(env.store, { ...settings, sessionReads: next });
+      held = next;
+    }
+    const chosen = (held.agents && typeof held.agents === "object" ? held.agents : {}) as Record<string, boolean>;
+    const known = await (await import("./agentpack.js")).agentEntries(env);
+    return json({
+      asked: held.asked === true,
+      all: held.all === true,
+      gateway: false,
+      found: known.slice(0, 40).map((agent) => ({ agent: agent.id, name: agent.name, on: chosen[agent.id] === true })),
+    });
   }
 
   // The sessions this gateway served itself: rebuilt from the ledger, never

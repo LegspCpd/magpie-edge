@@ -224,6 +224,17 @@ export async function handleCompletion(
   }));
   const targets = pinFirst(order(ordered, mode, rests, { cursor }), pin);
 
+  // `warmups`: a session's first turn warms the vendor's cache with a one-token
+  // request, so the real turn is not the one that pays for the cold start.
+  if (settings?.["warmups"] === true && session) {
+    const warmed = (await env.store.get(`warmups/${session}.json`).catch(() => undefined)) as { at?: unknown } | undefined;
+    if (!warmed) {
+      const first = targets[0];
+      if (first) afterTurn(env, warmUp(env, first, ir));
+      await env.store.put(`warmups/${session}.json`, { at: env.now() }).catch(() => undefined);
+    }
+  }
+
   let lastFailure: { status: number; message: string; kind: FailureKind } | undefined;
   let attemptNo = 0;
 
@@ -499,6 +510,18 @@ export function renameModel(raw: Uint8Array, asked: string, native: string): Uin
 }
 
 /** `wordGuard` put back as a reply hook, for the plugin that masks rather than refuses. */
+/** A one-token turn on the provider a session will use, whose answer is thrown away. */
+async function warmUp(env: Env, target: Target, ir: IrRequest): Promise<void> {
+  const url = target.provider.base[target.provider.api] ?? "";
+  if (!url) return;
+  const headers = new Headers({ "content-type": "application/json", accept: "application/json" });
+  const key = target.provider.key;
+  if (key) headers.set("authorization", `Bearer ${key}`);
+  for (const [name, value] of Object.entries(target.provider.headers ?? {})) headers.set(name, value);
+  const body = build("chat", target.provider.api, { ...ir, stream: false, maxTokens: 1, messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], tools: [] }, target.model);
+  await env.upstream(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+}
+
 /** Whether a push, a mail or a memory is configured at all: nothing is left running otherwise. */
 function reportsTurn(pack: PackConfig): boolean {
   return Boolean(pack.notify?.url || pack.mailWatch?.api || (pack.memory?.url && pack.memory.capture === true));
