@@ -152,6 +152,23 @@ describe("a hosted page plugin", () => {
     expect(await again.json()).toEqual({ period: "30d", sort: "tokens" });
   });
 
+  it("does not hide a page behind a mirror that failed once", async () => {
+    // A first read where no mirror answers, then one where the package is
+    // there: the page must appear on the second, not six hours later.
+    const store = new MemoryStore();
+    const failing = (async () => new Response("nope", { status: 404 })) as unknown as typeof fetch;
+    await handle({
+      now: () => NOW,
+      request: new Request("https://gw.example/api/plugin-pages", { headers: { authorization: `Bearer ${ADMIN}` } }),
+      env: { MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-a" },
+      store,
+      upstream: failing,
+    });
+    const answer = await call("/api/plugin-pages", {}, store);
+    const pages = (await answer.json()) as Record<string, unknown>[];
+    expect(pages.some((page) => page["key"] === "plugin-page-usage")).toBe(true);
+  });
+
   it("answers a file no package holds with a 404", async () => {
     const answer = await call("/plugin-hosting/@magpie-community~page-usage/page/nope.js");
     expect(answer.status).toBe(404);

@@ -89,12 +89,13 @@ const TYPE_OF: Record<string, string> = {
 };
 
 /**
- * What this instance already resolved. A function instance answers many page
- * requests; reading twenty-three package manifests again for each of them is
- * what the store's copy is for, and this is the same copy when the store does
- * not keep one.
+ * What this instance already resolved, one package at a time. A function
+ * instance answers many page requests; reading a package's manifest again for
+ * each of them is what the store's copy is for, and this is the same copy when
+ * the store does not keep one. A package that did not resolve is not kept: a
+ * mirror that failed once must not hide a page for six hours.
  */
-let held: { specs: Specs; at: number } | undefined;
+const resolved = new Map<string, PageSpec>();
 
 const isText = (type: string): boolean => /^(text\/|application\/javascript|application\/json|image\/svg)/.test(type);
 
@@ -174,7 +175,6 @@ async function specsOf(env: Env): Promise<Specs> {
  * twenty-three of them, and a mirror that has none of them answers at once.
  */
 async function resolvePages(env: Env): Promise<Specs> {
-  if (held && env.now() - held.at < SIX_HOURS) return held.specs;
   const known = await specsOf(env);
   const { registry: reg } = await registry(env);
   const wanted = (reg.plugins ?? []).filter((entry) => entry.kind === "page").map((entry) => entry.package);
@@ -182,9 +182,18 @@ async function resolvePages(env: Env): Promise<Specs> {
   const fresh: Specs = {};
   const stale: string[] = [];
   for (const spec of wanted) {
-    const held = known[spec];
-    if (held && now - held.at < SIX_HOURS) fresh[spec] = held;
-    else stale.push(spec);
+    const cached = resolved.get(spec);
+    if (cached && now - cached.at < SIX_HOURS) {
+      fresh[spec] = cached;
+      continue;
+    }
+    const kept = known[spec];
+    if (kept && now - kept.at < SIX_HOURS) {
+      fresh[spec] = kept;
+      resolved.set(spec, kept);
+      continue;
+    }
+    stale.push(spec);
   }
   // The pages this deployment draws itself: a package the market lists and
   // nobody published is one of these.
@@ -212,12 +221,14 @@ async function resolvePages(env: Env): Promise<Specs> {
       const found = result.status === "fulfilled" ? result.value : undefined;
       // A package that is not published stays out until it is: a list of 404s
       // read every six hours is what the market's own names are worth today.
-      if (found) fresh[spec] = found;
+      if (found) {
+        fresh[spec] = found;
+        resolved.set(spec, found);
+      }
     }
     const keep: Specs = {};
     for (const spec of [...wanted, ...Object.keys(PACK_PAGES)]) if (fresh[spec]) keep[spec] = fresh[spec];
     await env.store.put(SPECS, keep).catch(() => undefined);
-    held = { specs: keep, at: now };
     return keep;
   }
   return fresh;
@@ -350,7 +361,28 @@ async function optionsOf(env: Env): Promise<Record<string, Record<string, unknow
 }
 
 async function pageOf(env: Env, spec: string): Promise<PageSpec | undefined> {
-  return (await resolvePages(env))[spec];
+  const known = (await resolvePages(env))[spec];
+  if (known) return known;
+  // A page the resolved set does not hold — one read before the registry
+  // answered, or one drawn here — is looked at once more rather than refused.
+  const drawn = PACK_PAGES[spec];
+  if (drawn) {
+    return {
+      package: spec,
+      version: "edge",
+      title: drawn.title,
+      titles: drawn.titles,
+      file: "index.html",
+      icon: "",
+      reads: drawn.reads,
+      options: {},
+      keepAlive: false,
+      replaces: "",
+      at: env.now(),
+      pack: true,
+    };
+  }
+  return specOf(env, spec);
 }
 
 /** `usage:summary`: the totals and the models behind them, for the page's own cards. */
