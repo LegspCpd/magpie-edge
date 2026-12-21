@@ -21,7 +21,7 @@ import { groupAction, groupsListRoute } from "./groupsapi.js";
 import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "./usageapi.js";
 import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
-import { pageArrangeRoute, pageFramedRoute, pageOptionsRoute, pageReadRoute, pluginPagesRoute, serveHostedFile } from "./pluginhost.js";
+import { hostedPackages, pageArrangeRoute, pageFramedRoute, pageOptionsRoute, pageReadRoute, pluginPagesRoute, serveHostedFile } from "./pluginhost.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
 import { conversationsRoute } from "./conversations.js";
@@ -356,6 +356,8 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       // The calculator is the MCP server's own tools.
       "@magpie-community/tools-calc",
     ]);
+    // A page package whose HTML this deployment serves is one it runs.
+    const hosted = await hostedPackages(env);
     const installed = market.registry.plugins
       .filter((entry) => typeof entry.package === "string" && entry.package.length > 0)
       .map((entry) => ({
@@ -374,8 +376,8 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
         installed: true,
         // Installed is what the marketplace holds; ready is what this
         // deployment can actually run.
-        ready: native.has(entry.package) || policy.has(entry.package),
-        why: native.has(entry.package) || policy.has(entry.package) ? "" : "installed from the marketplace, and served by a machine's OpenCode host or its own service: this deployment lists it and does not run it",
+        ready: native.has(entry.package) || policy.has(entry.package) || hosted.has(entry.package),
+        why: native.has(entry.package) || policy.has(entry.package) || hosted.has(entry.package) ? "" : "installed from the marketplace, and served by a machine's OpenCode host or its own service: this deployment lists it and does not run it",
       }));
 
     return json({

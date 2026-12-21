@@ -217,6 +217,12 @@ async function fileOf(env: Env, spec: PageSpec, path: string): Promise<{ text: s
   return read;
 }
 
+/** The page packages this deployment can actually draw, for the Plugins page's own row. */
+export async function hostedPackages(env: Env): Promise<Set<string>> {
+  const specs = await resolvePages(env);
+  return new Set(Object.keys(specs));
+}
+
 function entryOf(spec: PageSpec): PageEntry {
   return {
     key: keyOf(spec.package),
