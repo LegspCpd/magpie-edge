@@ -15,8 +15,10 @@ import type { Env, UsageRecord } from "./types.ts";
  * One prefix for every row would make a read list the whole ledger; a day's
  * prefix is small, and the reads walk back from today until they have enough.
  */
-const DAY = 24 * 60 * 60 * 1000;
-const ROW_OF = (at: number): string => `usage/d${new Date(at).toISOString().slice(0, 10).replace(/-/g, "")}/row/`;
+const DAYS = "usage/days/";
+const LEGACY = "usage/row/";
+const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10).replace(/-/g, "");
+const ROW_OF = (at: number): string => `usage/d${dayOf(at)}/row/`;
 
 export interface UsageSummary {
   requests: number;
@@ -46,6 +48,9 @@ export async function recordUsage(env: Env, record: UsageRecord): Promise<void> 
     // One document per request, named after its time: nothing to coordinate, so
     // two requests finishing at once cannot lose each other's row.
     await env.store.put(`${ROW_OF(record.at)}${record.id}.json`, record);
+    // The day it happened, so a read knows which days to look at without
+    // walking every one of them.
+    await env.store.put(`${DAYS}${dayOf(record.at)}.json`, { at: record.at });
   } catch {
     // A ledger that cannot be written must not fail the request it describes.
   }
@@ -56,13 +61,19 @@ export async function recentRows(env: Env, limit = 200): Promise<UsageRecord[]> 
   const since = await clearedAt(env);
   const wanted = Math.max(1, limit);
   const out: UsageRecord[] = [];
-  // Back from today, a day at a time: a read pays for the days it needs, not
-  // for the ledger's whole history.
-  for (let day = 0; day < 60 && out.length < wanted; day += 1) {
-    const at = env.now() - day * DAY;
-    const keys = (await env.store.list(ROW_OF(at)).catch(() => [] as string[])).sort().reverse();
-    if (keys.length === 0 && day > 30) break;
-    const rows = await Promise.allSettled(keys.map((key) => env.store.get(key)));
+
+  // The days that hold rows, newest first: a read looks at those and nothing
+  // else, however long the ledger's history is.
+  const days = (await env.store.list(DAYS).catch(() => [] as string[]))
+    .map((key) => key.slice(DAYS.length).replace(/\.json$/, ""))
+    .filter((day) => /^\d{8}$/.test(day))
+    .sort()
+    .reverse();
+
+  const takeKeys = async (keys: string[]): Promise<void> => {
+    // Only the rows this read still needs, newest first within the day.
+    const needed = keys.slice(0, wanted - out.length).reverse();
+    const rows = await Promise.allSettled(needed.map((key) => env.store.get(key)));
     for (const result of rows) {
       if (result.status !== "fulfilled") continue;
       const row = result.value;
@@ -70,8 +81,21 @@ export async function recentRows(env: Env, limit = 200): Promise<UsageRecord[]> 
       if ((row as { deleted?: boolean }).deleted) continue;
       if (since > 0 && ((row as UsageRecord).at ?? 0) <= since) continue;
       out.push(row as UsageRecord);
-      if (out.length >= wanted) break;
+      if (out.length >= wanted) return;
     }
+  };
+
+  for (const day of days) {
+    const keys = (await env.store.list(`usage/d${day}/row/`).catch(() => [] as string[])).sort();
+    await takeKeys(keys);
+    if (out.length >= wanted) return out;
+  }
+
+  // Rows written before the days were marked (the first layout) are still
+  // read: one listing of the old prefix, and no more after that.
+  if (out.length === 0) {
+    const keys = (await env.store.list(LEGACY).catch(() => [] as string[])).sort();
+    await takeKeys(keys);
   }
   return out;
 }

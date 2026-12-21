@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { handle } from "../cloud-functions/lib/app.js";
 import { MemoryStore } from "../cloud-functions/lib/store.js";
+import { seedRow } from "./helpers/ledger.js";
 
 const ADMIN = "admin-token";
 const CLIENT = "client-token";
@@ -12,8 +13,13 @@ function env(): Record<string, string> {
   return { MAGPIE_KEYS: CLIENT, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-a,moonshot=sk-b" };
 }
 
+// The ledger reads walk back from the clock the handler reports: a test pins
+// it so its fixtures stay inside the window whatever today is.
+const NOW = Date.UTC(2026, 11, 21, 12);
+
 function call(path: string, init: RequestInit = {}, store = new MemoryStore(), token = ADMIN): Promise<Response> {
   return handle({
+    now: () => NOW,
     request: new Request(`https://gw.example${path}`, {
       ...init,
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -87,8 +93,7 @@ describe("the Routing page's groups", () => {
 
   it("answers the route history from the ledger", async () => {
     const store = new MemoryStore();
-    await store.put("usage/d20261220/row/r1.json", {
-      at: Date.UTC(2026, 11, 20, 9),
+    await seedRow(store, { id: "r1", at: Date.UTC(2026, 11, 20, 9),
       provider: "deepseek",
       model: "deepseek-v4-pro",
       status: 200,
@@ -116,8 +121,8 @@ describe("the Routing page's groups", () => {
 describe("the Usage page's ledger reads", () => {
   it("draws a heatmap of the days the ledger has", async () => {
     const store = new MemoryStore();
-    await store.put("usage/d20261219/row/a.json", { at: Date.UTC(2026, 11, 19, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1000, outTokens: 500, cacheReadTokens: 0 });
-    await store.put("usage/d20261220/row/b.json", { at: Date.UTC(2026, 11, 20, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 2000, outTokens: 100, cacheReadTokens: 0 });
+    await seedRow(store, { id: "a", at: Date.UTC(2026, 11, 19, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1000, outTokens: 500, cacheReadTokens: 0 });
+    await seedRow(store, { id: "b", at: Date.UTC(2026, 11, 20, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 2000, outTokens: 100, cacheReadTokens: 0 });
 
     const res = await call("/api/usage/heatmap", {}, store, CLIENT);
     const body = (await res.json()) as Record<string, any>;
@@ -143,7 +148,7 @@ describe("the Usage page's ledger reads", () => {
 
   it("clears the ledger only for an admin, and says which switches need a machine", async () => {
     const store = new MemoryStore();
-    await store.put("usage/d20261220/row/a.json", { id: "a", at: Date.UTC(2026, 11, 20, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1, outTokens: 1 });
+    await seedRow(store, { id: "a", at: Date.UTC(2026, 11, 20, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1, outTokens: 1 });
     const plain = await post("/api/usage/clear", {}, store, CLIENT);
     expect(plain.status).toBe(403);
 
@@ -206,7 +211,7 @@ describe("a group and a price the environment holds", () => {
     expect(negative.status).toBe(400);
 
     // The heatmap prices the day at the operator's rate, not the table's.
-    await store.put("usage/d20261220/row/a.json", { at: Date.UTC(2026, 11, 20, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1_000_000, outTokens: 0 });
+    await seedRow(store, { id: "a", at: Date.UTC(2026, 11, 20, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1_000_000, outTokens: 0 });
     const heat = await call("/api/usage/heatmap", {}, store, CLIENT);
     const body = (await heat.json()) as Record<string, any>;
     expect(body.days[0].cost).toBeCloseTo(100, 5);
@@ -243,9 +248,9 @@ describe("a deletion and the record of it", () => {
 describe("the Usage page's request table", () => {
   it("pages the ledger, filtered, with the row fields the table draws", async () => {
     const store = new MemoryStore();
-    await store.put("usage/d20261220/row/a.json", { id: "a", at: Date.UTC(2026, 11, 20, 9), agent: "claude", provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1000, outTokens: 100, cacheReadTokens: 0, millis: 900 });
-    await store.put("usage/d20261220/row/b.json", { id: "b", at: Date.UTC(2026, 11, 20, 10), agent: "codex", provider: "deepseek", model: "deepseek-v4-pro", status: 500, inTokens: 5, outTokens: 0, cacheReadTokens: 0, millis: 40 });
-    await store.put("usage/d20261219/row/c.json", { id: "c", at: Date.UTC(2026, 11, 19, 10), agent: "claude", provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 2, outTokens: 2, cacheReadTokens: 0, millis: 10 });
+    await seedRow(store, { id: "a", at: Date.UTC(2026, 11, 20, 9), agent: "claude", provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1000, outTokens: 100, cacheReadTokens: 0, millis: 900 });
+    await seedRow(store, { id: "b", at: Date.UTC(2026, 11, 20, 10), agent: "codex", provider: "deepseek", model: "deepseek-v4-pro", status: 500, inTokens: 5, outTokens: 0, cacheReadTokens: 0, millis: 40 });
+    await seedRow(store, { id: "c", at: Date.UTC(2026, 11, 19, 10), agent: "claude", provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 2, outTokens: 2, cacheReadTokens: 0, millis: 10 });
 
     const page = await call("/api/usage/requests?limit=2&offset=0", {}, store, CLIENT);
     const body = (await page.json()) as Record<string, any>;
