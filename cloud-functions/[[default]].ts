@@ -44,8 +44,8 @@ async function store(env: Record<string, string | undefined>): Promise<Store> {
     }
     // A database was named and could not be used: answering from Blob would
     // hide a misconfiguration behind a deployment that looks like it works.
-    // The reason is kept for the operator's own reads (a store-status route),
-    // never put into a response: a URL can carry a password.
+    // The reason says what is wrong without naming the URL, which can carry a
+    // password; the platform's logs carry the rest.
     cachedStore = new RefusingStore("the deployment's database is not usable: DATABASE_URL must be a postgres:// or postgresql:// URL");
     return cachedStore;
   }
@@ -111,6 +111,8 @@ export async function onRequest(context: EdgeOneContext): Promise<Response> {
     request: context.request,
     env: context.env ?? {},
     store: await store(context.env ?? {}),
+    // The platform's own "finish this after the reply" hook, when it has one.
+    waitUntil: typeof context.waitUntil === "function" ? (promise: Promise<unknown>) => context.waitUntil!(promise) : undefined,
   };
   return handle(ctx);
 }

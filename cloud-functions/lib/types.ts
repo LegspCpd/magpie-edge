@@ -183,6 +183,12 @@ export interface Env {
   readonly store: Store;
   /** `fetch` to the vendors, injectable for tests. */
   readonly upstream: typeof fetch;
+  /**
+   * Work the platform lets finish after the reply is sent (EdgeOne's
+   * `context.waitUntil`). A span goes here when it is given: a function that
+   * returns before its fetch settles may have the fetch dropped.
+   */
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
   readonly now: () => number;
 }
 

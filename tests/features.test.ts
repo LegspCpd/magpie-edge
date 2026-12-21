@@ -71,7 +71,13 @@ describe("a published page", () => {
     expect(page.status).toBe(200);
     expect(await page.text()).toBe("<h1>hi</h1>");
     // An opaque origin: the page cannot act as the operator's session.
-    expect(page.headers.get("content-security-policy")).toContain("sandbox allow-scripts");
+    const policy = page.headers.get("content-security-policy") ?? "";
+    expect(policy).toContain("sandbox allow-scripts");
+    // The design's allowances: a modal, a download, a link the reader follows.
+    expect(policy).toContain("allow-modals");
+    expect(policy).toContain("allow-downloads");
+    expect(policy).toContain("allow-top-navigation-by-user-activation");
+    expect(policy).toContain("form-action 'none'");
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(page.headers.get("x-frame-options")).toBe("DENY");
 
@@ -120,6 +126,27 @@ describe("the OTLP export", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].url).toBe("https://collector.example/v1/traces");
     expect(sent[0].body).toContain("gen_ai.request.model");
+  });
+
+  it("hands the export to the platform's waitUntil when it offers one", async () => {
+    const store = new MemoryStore();
+    const kept: Promise<unknown>[] = [];
+    const upstream = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+    await handle({
+      now: () => NOW,
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test", OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example" },
+      store,
+      upstream,
+      waitUntil: (promise) => kept.push(promise),
+    });
+    // The span is kept alive by the platform instead of being left to chance.
+    expect(kept).toHaveLength(1);
+    await Promise.allSettled(kept);
   });
 
   it("builds a span whose ids are stable for a row", () => {

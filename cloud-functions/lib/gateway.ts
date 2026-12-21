@@ -464,7 +464,13 @@ async function record(
   // for it: a slow collector must not hold a turn.
   try {
     const endpoint = exporterOf(env, (await loadSettings(env)) as Record<string, unknown>);
-    if (endpoint) void exportSpan(env, endpoint, row);
+    if (endpoint) {
+      const span = exportSpan(env, endpoint, row);
+      // The platform keeps the work alive when it offers to; otherwise the
+      // export is what it is — best effort.
+      if (env.waitUntil) env.waitUntil(span);
+      else void span;
+    }
   } catch {
     // A settings file that cannot be read means no export, not a failed turn.
   }

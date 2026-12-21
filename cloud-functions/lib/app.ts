@@ -60,6 +60,8 @@ export interface AppContext {
   store?: Env["store"];
   upstream?: typeof fetch;
   now?: () => number;
+  /** The platform's post-reply hook, passed through to the gateway. */
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export async function handle(ctx: AppContext): Promise<Response> {
@@ -69,6 +71,7 @@ export async function handle(ctx: AppContext): Promise<Response> {
     store: ctx.store ?? missingStore(),
     upstream: ctx.upstream ?? fetch,
     now: ctx.now ?? Date.now,
+    waitUntil: ctx.waitUntil,
   };
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";

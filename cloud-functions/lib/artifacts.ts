@@ -94,8 +94,11 @@ export async function servePage(env: Env, ref: string): Promise<Response> {
       // An opaque origin: the page may draw itself, and it is nobody's
       // signed-in session. No cookie is sent to it with `sandbox` either,
       // since the document has no origin to send one for.
+      // The allowances are the design's: a page may open a modal, start a
+      // download, and leave to a link the reader follows — never navigate the
+      // top frame on its own, never submit a form anywhere, never frame.
       "content-security-policy":
-        "sandbox allow-scripts allow-popups allow-forms; default-src 'none'; img-src data: blob: https:; style-src 'unsafe-inline' https:; script-src 'unsafe-inline' https:; font-src data: https:; connect-src https: blob: data:; frame-ancestors 'none'",
+        "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads allow-top-navigation-by-user-activation; default-src 'none'; img-src data: blob: https:; media-src data: blob: https:; style-src 'unsafe-inline' https:; script-src 'unsafe-inline' https:; font-src data: https:; connect-src https: blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
       "x-frame-options": "DENY",
       "cross-origin-opener-policy": "same-origin",
       "referrer-policy": "no-referrer",
