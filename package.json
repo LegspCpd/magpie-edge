@@ -15,7 +15,8 @@
     "check": "npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
-    "@edgeone/pages-blob": "^0.0.21"
+    "@edgeone/pages-blob": "^0.0.21",
+    "@neondatabase/serverless": "^1.2.2"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

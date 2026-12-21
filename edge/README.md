@@ -172,6 +172,23 @@ export ANTHROPIC_API_KEY=<a MAGPIE_KEYS token>
 claude
 ```
 
+## Where the machine's state goes
+
+A deployment cannot edit another computer's files, so the state those files hold
+is kept here and the computer applies it:
+
+| Route | What it holds |
+| --- | --- |
+| `PUT/GET/DELETE /api/sync/agents/<id>` | one agent's config snapshot (path, fields, values, where it came from) |
+| `GET /api/sync/agents` | every agent a machine has uploaded |
+| `POST/GET /api/sync/library` | the library — instructions, MCP servers, skills, subagents, commands |
+| `POST/GET /api/sync/sessions` | an agent's own session rows, merged by id |
+
+A local magpie (or a script) pushes after a change and pulls before applying
+one. With `DATABASE_URL` set to a Postgres URL (Neon, say) all of it — and every
+other document — lives in one table, `magpie_docs`, over Neon's HTTP driver;
+without it the Blob store answers.
+
 ## Memory
 
 An agent's notes are kept in Blob (`memory/<id>.json`) and offered two ways:

@@ -20,15 +20,15 @@ Measured by `git ls-files '*.go' | xargs wc -l`, newest first.
 | --- | --- | --- | --- |
 | `gateway` | 625,587 | The local gateway: four wire APIs, translation, routing, failover, streaming, artifacts, MCP hub | **ported** in `lib/gateway.ts`, `ir.ts`, `chat.ts`, `anthropic.ts`, `responses.ts`, `gemini.ts`, `routing.ts`, `app.ts` (the artifact host and the MCP hub are **pending**) |
 | `provider` | 325,638 | Vendors, models, keys, subscription accounts, quotas, presets | **ported** in `lib/presets.ts`, `vendor`s (accounts), `model.ts`, `providerapi.ts`, `keys.ts`; the subscription *sign-in flows* are **n/a** (they read a machine's keychain) — imported sign-ins instead |
-| `agent` | 233,773 | ~100 coding agents: detection and config wiring | **n/a (machine)**: it edits another app's files on someone's computer. The Agents page answers an empty list |
+| `agent` | 233,773 | ~100 coding agents: detection and config wiring | **the file writes stay the machine's; the state is served**: `PUT /api/sync/agents/<id>` keeps a machine's config snapshot here and another machine applies it. The Agents page still answers an empty list (nothing is installed *here*) |
 | `gui` | 154,074 | The Wails desktop shell and the JSON API behind the window | **partly ported**: the JSON API's gateway/provider/routing/usage/settings routes are served (`lib/app.ts`); the window, tray and native calls are **n/a** |
-| `library` | 153,650 | Instructions, MCP servers, skills, hooks written into agents | **n/a (machine)** for the writing; **pending** for serving them to a client that asks (an MCP server of its own) |
-| `sessions` | 104,620 | Reading each agent's own session files | **n/a (machine)** for the files; **ported** for the gateway's own conversations (`lib/conversations.ts`, `/api/sessions`), which are rebuilt from the ledger by the session id the agent sends |
+| `library` | 153,650 | Instructions, MCP servers, skills, hooks written into agents | **the writing stays the machine's; the library is served**: `POST`/`GET /api/sync/library` keeps the instructions, servers and skills here for any machine to apply |
+| `sessions` | 104,620 | Reading each agent's own session files | **ported**: the gateway's own conversations are rebuilt from the ledger (`lib/conversations.ts`), and `POST`/`GET /api/sync/sessions` holds an agent's own session rows for another machine |
 | `cli` | 60,690 | The `magpie` command | **n/a**: a deployment has no terminal; its *settings* and *providers* commands are the API |
 | `usage` | 55,848 | The ledger, its caches and exports | **ported** in `lib/usage.ts`, `usageapi.ts`, `pricing.ts` (the binary shard caches are replaced by one row per document) |
 | `plugin` | 53,858 | The JS plugin host (moejs) | **partly**: the plugin *contract* runs in process (`lib/plugins.ts`); the host process is **n/a** |
 | `redact` | 29,861 | Scrubbing secrets out of logs and archives | **ported** in `lib/plugins.ts` (`maskText`, allow list, rules) |
-| `davsync` | 28,813 | WebDAV/S3/GitHub sync and encrypted backups | **n/a (machine)**: it syncs a computer's files |
+| `davsync` | 28,813 | WebDAV/S3/GitHub sync and encrypted backups | **the transfer stays the machine's; the copies live here**: the sync API above is the deployment's side of it, and a backup is a document in the same store |
 | `pii` | 21,212 | The native privacy filter (C++) | **n/a**: a native process with model weights |
 | `update` | 19,267 | Self-update, the launcher, signature checks | **n/a**: the platform serves the deployment |
 | `catalog` | 17,410 | The model catalog and its metadata | **ported** in `lib/presets.ts` and the model list |
@@ -67,3 +67,13 @@ count and how much of the UI's own `api()` surface is answered.
 2. `artifact` — a page host over static files and Blob.
 3. The gateway's remaining routes: the Ollama API (a small shim), `/v1/magpie/*`
    reads, the MCP hub.
+
+## The database
+
+A deployment that sets `DATABASE_URL` keeps everything above in Postgres
+instead of Blob: `lib/pgstore.ts` is the same `Store` interface over Neon's
+HTTP driver (one table, `magpie_docs`, a document per name, a listing by
+prefix). Nothing above it changes — providers, groups, keys, settings, the
+ledger, memory, conversations and the sync documents all use the same calls.
+Without `DATABASE_URL` the Blob store answers, and without either the instance's
+memory answers and every write is refused.

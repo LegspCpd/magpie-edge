@@ -9,6 +9,7 @@
  */
 import { handle, type AppContext } from "./lib/app.js";
 import { BlobStore, type BlobLike } from "./lib/store.js";
+import { postgresStore } from "./lib/pgstore.js";
 import type { Store } from "./lib/types.js";
 
 interface EdgeOneContext {
@@ -29,8 +30,19 @@ let cachedStore: Store | undefined;
  * `@edgeone/pages-blob` is imported lazily so the function still starts (and
  * still serves `/v1/models`) on a deployment that has no Blob binding.
  */
-async function store(): Promise<Store> {
+async function store(env: Record<string, string | undefined>): Promise<Store> {
   if (cachedStore) return cachedStore;
+  // A deployment that names a database uses it: the same documents, listed by
+  // a prefix, in one table (Neon speaks Postgres over HTTP, which both of this
+  // platform's runtimes can reach).
+  const database = env["DATABASE_URL"] ?? "";
+  if (database) {
+    const pg = await postgresStore(database);
+    if (pg) {
+      cachedStore = pg;
+      return pg;
+    }
+  }
   try {
     const mod = (await import("@edgeone/pages-blob")) as { getStore?: (name: string) => BlobLike };
     const blob = mod.getStore?.("magpie");
@@ -68,7 +80,7 @@ export async function onRequest(context: EdgeOneContext): Promise<Response> {
   const ctx: AppContext = {
     request: context.request,
     env: context.env ?? {},
-    store: await store(),
+    store: await store(context.env ?? {}),
   };
   return handle(ctx);
 }

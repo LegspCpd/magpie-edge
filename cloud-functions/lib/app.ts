@@ -25,6 +25,7 @@ import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
 import { conversationsRoute } from "./conversations.js";
 import { memoryMCP, memoryRoute } from "./memoryapi.js";
+import { agentDeleteRoute, agentSyncRoute, librarySyncRoute, sessionSyncRoute } from "./syncapi.js";
 import { accountModels, arrange, balance, keysAction, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -45,6 +46,7 @@ const WRITE_PATHS = [
   "/api/masking",
   "/api/plugins/builtin",
   "/api/memory",
+  "/api/sync/",
   "/api/plugins/off",
 ];
 
@@ -397,6 +399,22 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "POST" && path === "/api/keys") return writeKey(req, env, catalog, caller);
   const deleteProvider = /^\/api\/providers\/([^/]+)$/.exec(path);
   if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]));
+
+  // The state a machine keeps for itself, held here so another machine (or the
+  // same one after a reinstall) can apply it: agents' configs, the library,
+  // and the agents' own session rows.
+  if (path.startsWith("/api/sync/")) {
+    const rest = path.slice("/api/sync/".length);
+    if (rest === "library") return librarySyncRoute(env, req, isAdmin(env, caller));
+    if (rest === "sessions") return sessionSyncRoute(env, req, isAdmin(env, caller));
+    if (rest === "agents") return agentSyncRoute(env, req, "", isAdmin(env, caller));
+    if (rest.startsWith("agents/")) {
+      const id = decodeURIComponent(rest.slice("agents/".length));
+      if (req.method === "DELETE") return agentDeleteRoute(env, id, isAdmin(env, caller));
+      return agentSyncRoute(env, req, id, isAdmin(env, caller));
+    }
+    return json({ error: `no sync route ${rest}` }, 404);
+  }
 
   // Memory: the notes an agent keeps, over MCP and for the page.
   if (path === "/mcp/memory") {
