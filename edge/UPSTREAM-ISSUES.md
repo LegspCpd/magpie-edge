@@ -1,5 +1,9 @@
 # The upstream's open issues, and where this port stands
 
+**The goal:** every open issue of the original that a serverless gateway can
+answer is answered here, with a test, and this file says which. The work is in
+batches; the count below is the tally, not a promise of one sitting.
+
 Read from `api.github.com/repos/yetone/magpie/issues` on 2026-12-21, the
 newest 300. An issue that names the desktop window, the CLI, a tray, a
 tunnel or an installer belongs to the app rather than to a gateway; the
@@ -7,7 +11,7 @@ rest are this port's to answer.
 
 - open upstream issues: 7429
 - of the newest 300, those inside a gateway's surface: 153
-- fixed here so far: 7
+- fixed here so far: 7 (11019, 11020, 11023, 11028, 9566, 9637, 10417)
 
 | # | issue | this port |
 | --- | --- | --- |
