@@ -142,6 +142,8 @@ export async function providersRoute(catalog: Catalog, url: URL, options: { reve
       calls: [],
     },
     providers,
+    // The sheet groups these by kind and draws each one's own mark: the
+    // original's catalogue, so a vendor the desktop app offers is here too.
     presets: PRESETS.map((preset) => ({
       id: preset.id,
       name: preset.name,
@@ -149,6 +151,9 @@ export async function providersRoute(catalog: Catalog, url: URL, options: { reve
       base: preset.base,
       models: preset.models,
       keyless: preset.keyless === true,
+      icon: preset.icon ?? preset.id,
+      kind: preset.kind ?? "vendor",
+      note: preset.note ?? "",
     })),
     groups: catalog.groups,
     // What the Add sheet asks before it shows a preset: everything here is
