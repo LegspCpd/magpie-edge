@@ -285,10 +285,13 @@ export async function move(env: Env, pool: ProviderPool, input: Record<string, u
 /**
  * `POST /api/provider/balance`: what is left on a provider's key.
  *
- * Only vendors with a documented balance read are served: DeepSeek's
- * `/user/balance`, Moonshot's `/v1/users/me/balance` and SiliconFlow's
- * `/v1/user/info`. Any other provider answers that this deployment has no
- * balance read for it rather than guessing an endpoint.
+ * The editor (`quotagroups.js`' checkBalance) draws from `{ok, amount, looked,
+ * error, groups}` and sends the form as it stands — a Balance URL it has not
+ * saved yet, its path, method and headers, and a token. A URL it gives is
+ * asked as it says; without one, the vendors that document a balance read are
+ * asked (DeepSeek's /user/balance, Moonshot's /v1/users/me/balance,
+ * SiliconFlow's /v1/user/info). Any other provider answers that this
+ * deployment knows no read for it rather than guessing an endpoint.
  */
 export async function balance(req: Request, env: Env, pool: ProviderPool): Promise<Response> {
   const body = await readJson(req);
@@ -296,39 +299,73 @@ export async function balance(req: Request, env: Env, pool: ProviderPool): Promi
   const input = body.value as Record<string, unknown>;
   const id = typeof input.id === "string" ? input.id : "";
   const provider = pool.providers.find((entry) => entry.id === id);
-  if (!provider) return json({ error: `no provider ${id}` }, 404);
+  if (!provider) return json({ ok: false, error: `no provider ${id}`, looked: false, amount: "", groups: [] }, 200);
 
-  const base = (provider.base.chat ?? provider.base.anthropic ?? "").replace(/\/+$/, "");
-  const host = (() => {
+  const draftURL = typeof input.balanceURL === "string" ? input.balanceURL.trim() : "";
+  const draftPath = typeof input.balancePath === "string" ? input.balancePath.trim() : "";
+  const method = typeof input.balanceMethod === "string" && input.balanceMethod ? input.balanceMethod.toUpperCase() : "GET";
+  const headers = authHeaders(provider, "chat");
+  if (typeof input.balanceToken === "string" && input.balanceToken) headers.set("authorization", `Bearer ${input.balanceToken}`);
+  if (input.headers && typeof input.headers === "object") {
+    for (const [name, value] of Object.entries(input.headers as Record<string, unknown>)) {
+      if (typeof value === "string" && value) headers.set(name, value);
+    }
+  }
+
+  const started = Date.now();
+  const fail = (why: string, looked = false) =>
+    json({ ok: false, error: why, looked, amount: "", currency: "", groups: [], millis: Date.now() - started }, 200);
+
+  if (draftURL) {
+    const url = draftPath ? `${draftURL.replace(/\/+$/, "")}/${draftPath.replace(/^\/+/, "")}` : draftURL;
+    if (!/^https?:\/\//i.test(url)) return fail(`not a URL: ${url}`);
     try {
-      return new URL(base).host;
+      const res = await env.upstream(url, { method, headers, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
+      const text = await res.text().catch(() => "");
+      if (!res.ok) return fail(text.slice(0, 300) || `${res.status} from ${url}`, true);
+      const amount = amountIn(parseJSON(text));
+      if (amount === undefined) return fail(`no balance in the answer from ${url}`, true);
+      return json({ ok: true, amount: amount.value, currency: amount.currency, error: "", looked: true, groups: [], millis: Date.now() - started }, 200);
+    } catch (e) {
+      return fail((e as Error).message);
+    }
+  }
+
+  const host = hostOf(provider);
+  const read = balanceReadFor(host);
+  if (!read) return fail(`no balance read is known for ${host || provider.id}; set a Balance URL in the editor`);
+
+  const origin = (() => {
+    try {
+      return new URL(provider.base.chat ?? provider.base.anthropic ?? "").origin;
     } catch {
       return "";
     }
   })();
-  const read = balanceReadFor(host);
-  if (!read) {
-    return json({ balance: null, why: `no balance read is known for ${host || provider.id}` }, 200);
-  }
-
-  const origin = (() => {
-    try {
-      return new URL(base).origin;
-    } catch {
-      return base;
-    }
-  })();
-  const started = Date.now();
+  if (!origin) return fail(`provider ${provider.id} has no base URL to ask`);
   try {
-    const res = await env.upstream(read.url(origin), { headers: authHeaders(provider, "chat"), signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
+    const res = await env.upstream(read.url(origin), { headers, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      return json({ balance: null, why: messageOf(text) ?? `${res.status} from ${host}`, millis: Date.now() - started }, 200);
+      return fail(messageOf(text) ?? `${res.status} from ${host}`, true);
     }
-    const json_ = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    return json({ ...read.parse(json_), millis: Date.now() - started }, 200);
+    const parsed = read.parse((await res.json().catch(() => ({}))) as Record<string, unknown>);
+    return json(
+      {
+        ok: true,
+        amount: String(parsed.balance ?? ""),
+        currency: String(parsed.currency ?? ""),
+        available: parsed.available === true,
+        balance: parsed.balance,
+        error: "",
+        looked: true,
+        groups: [],
+        millis: Date.now() - started,
+      },
+      200,
+    );
   } catch (e) {
-    return json({ balance: null, why: (e as Error).message, millis: Date.now() - started }, 200);
+    return fail((e as Error).message);
   }
 }
 
@@ -337,9 +374,11 @@ interface BalanceRead {
   parse: (body: Record<string, unknown>) => Record<string, unknown>;
 }
 
+/** The vendors that document a balance read, by host. */
 function balanceReadFor(host: string): BalanceRead | undefined {
   if (host === "api.deepseek.com") {
     return {
+      // DeepSeek keeps its balance outside the /v1 API.
       url: (origin) => `${origin}/user/balance`,
       parse: (body) => {
         const infos = Array.isArray(body.balance_infos) ? (body.balance_infos as Record<string, unknown>[]) : [];
@@ -367,6 +406,42 @@ function balanceReadFor(host: string): BalanceRead | undefined {
     };
   }
   return undefined;
+}
+
+/** The first balance a vendor's answer carries, wherever it keeps it. */
+function amountIn(body: Record<string, unknown> | undefined): { value: string; currency: string } | undefined {
+  if (!body) return undefined;
+  const data = (body.data ?? body) as Record<string, unknown>;
+  const keys = ["available_balance", "total_balance", "balance", "credits", "amount", "remaining"];
+  for (const source of [data, body]) {
+    for (const key of keys) {
+      const value = source[key];
+      if (typeof value === "number" || (typeof value === "string" && value.trim() !== "")) {
+        return { value: String(value), currency: String(source.currency ?? source.unit ?? "") };
+      }
+    }
+  }
+  return undefined;
+}
+
+function parseJSON(text: string): Record<string, unknown> | undefined {
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+function hostOf(provider: Provider): string {
+  for (const base of Object.values(provider.base)) {
+    if (!base) continue;
+    try {
+      return new URL(base).host;
+    } catch {
+      continue;
+    }
+  }
+  return "";
 }
 
 /**

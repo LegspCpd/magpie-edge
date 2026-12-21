@@ -901,9 +901,11 @@ describe("a provider's balance", () => {
       upstream,
     });
     const body = (await res.json()) as Record<string, any>;
-    expect(body.available).toBe(true);
-    expect(body.balance).toBe(42.5);
+    // The fields the editor's Check balance draws from.
+    expect(body.ok).toBe(true);
+    expect(body.amount).toBe("42.5");
     expect(body.currency).toBe("CNY");
+    expect(body.error).toBe("");
 
     const unknown = await handle({
       request: new Request("https://gw.example/api/provider/balance", {
@@ -916,7 +918,34 @@ describe("a provider's balance", () => {
       upstream,
     });
     const other = (await unknown.json()) as Record<string, any>;
-    expect(other.balance).toBeNull();
-    expect(other.why).toContain("no balance read");
+    expect(other.ok).toBe(false);
+    expect(other.error).toContain("no balance read");
+  });
+});
+
+describe("a Balance URL typed into the editor", () => {
+  it("is asked as the form says, before any known read", async () => {
+    let asked = "";
+    let method = "";
+    const upstream = (async (input: string | URL | Request, init?: RequestInit) => {
+      asked = String(input);
+      method = init?.method ?? "GET";
+      return new Response(JSON.stringify({ data: { available_balance: 7.25 } }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const res = await handle({
+      request: new Request("https://gw.example/api/provider/balance", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ id: "openrouter", balanceURL: "https://billing.example.com/", balancePath: "/me/credits", balanceMethod: "PUT" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "openrouter=sk-b" },
+      store: new MemoryStore(),
+      upstream,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(asked).toBe("https://billing.example.com/me/credits");
+    expect(method).toBe("PUT");
+    expect(body).toMatchObject({ ok: true, amount: "7.25", looked: true });
   });
 });
