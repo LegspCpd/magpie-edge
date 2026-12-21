@@ -304,6 +304,7 @@ export const UI_SERVED: readonly string[] = [
   "agents/install",
   "sessions",
   "sessions/reads",
+  "sessions/one",
   "sessions/stats",
   "library",
   "library/status",

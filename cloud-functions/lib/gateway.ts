@@ -19,6 +19,7 @@ import { addUsage } from "./ir.js";
 import { protocolFor, resolveModel, targetRef, type Target } from "./model.js";
 import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
 import { newRecordId, recordUsage } from "./usage.js";
+import { recordTurn, sessionOf } from "./conversations.js";
 import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKey, Protocol } from "./types.js";
 import { keyAllows, keyID } from "./keys.js";
 import { loadSettings } from "./ui.js";
@@ -57,6 +58,8 @@ export async function handleCompletion(
   const started = env.now();
   const body = await readJson(req);
   if (!body.ok) return errorResponse(from, body.status, body.message);
+  // The conversation the agent says this turn belongs to, when it says one.
+  const session = sessionOf(req.headers, body.value);
 
   let ir: IrRequest;
   try {
@@ -130,14 +133,14 @@ export async function handleCompletion(
       attemptNo += 1;
       const attemptStart = env.now();
       const upstreamProtocol = protocolFor(target);
-      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key);
+      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session);
 
     if (outcome.ok) {
       attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, millis: env.now() - attemptStart, keyId: key.id });
       // A stream writes its own row when it ends, with the usage the vendor
       // reported; a whole reply has its usage already.
       if (outcome.usageKnown) {
-        await record(env, caller, target, outcome.status, started, attempts, outcome.usage);
+        await record(env, caller, target, outcome.status, started, attempts, outcome.usage, session);
       }
       return outcome.response;
     }
@@ -148,7 +151,7 @@ export async function handleCompletion(
       if (outcome.clientFault) {
         // A 4xx the vendor blamed on the request itself: no other candidate
         // would take it either, and resting anything would be a lie.
-        await record(env, caller, undefined, outcome.status, started, attempts);
+        await record(env, caller, undefined, outcome.status, started, attempts, undefined, session);
         return errorResponse(from, outcome.status, outcome.message, "invalid_request_error");
       }
 
@@ -158,7 +161,7 @@ export async function handleCompletion(
     }
   }
 
-  await record(env, caller, undefined, lastFailure?.status ?? 502, started, attempts);
+  await record(env, caller, undefined, lastFailure?.status ?? 502, started, attempts, undefined, session);
   return errorResponse(from, lastFailure?.status ?? 502, lastFailure?.message || "every candidate refused the request", "upstream_error");
 }
 
@@ -180,7 +183,8 @@ async function attemptOnce(
   replyHooks: PluginHooks[],
   pluginContext: PluginContext,
   started: number,
-  key?: ProviderKey,
+  key: ProviderKey | undefined,
+  session: string,
 ): Promise<Outcome> {
   const base = upstreamURL(target, to);
   if (!base) return { ok: false, status: 502, message: `provider ${target.provider.id} has no base URL for ${to}`, kind: "bad_request" };
@@ -269,7 +273,7 @@ async function attemptOnce(
       } catch {
         // A stream cut short keeps what it counted.
       }
-      await record(env, caller, target, 200, started, attempts, usage);
+      await record(env, caller, target, 200, started, attempts, usage, session);
     })();
     void recordStream;
     return {
@@ -290,7 +294,7 @@ async function attemptOnce(
       for await (const chunk of out) controller.enqueue(chunk);
     } finally {
       controller.close();
-      await record(env, caller, target, 200, started, attempts, usage);
+      await record(env, caller, target, 200, started, attempts, usage, session);
     }
   });
   return {
@@ -421,8 +425,9 @@ async function record(
   started: number,
   attempts: Attempt[],
   usage?: IrUsage,
+  session?: string,
 ): Promise<void> {
-  await recordUsage(env, {
+  const row = {
     id: newRecordId(started),
     at: started,
     agent: caller.agent,
@@ -437,7 +442,10 @@ async function record(
     reasoningTokens: usage?.reasoning ?? 0,
     keyId: target?.provider.id,
     attempts,
-  });
+  };
+  await recordUsage(env, row);
+  // The turn belongs to the conversation the agent named, when it named one.
+  if (session) await recordTurn(env, session, row);
 }
 
 /** The keys a provider may be asked on: its list, or the one it was saved with. */

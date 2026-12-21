@@ -23,6 +23,7 @@ import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
+import { conversationsRoute } from "./conversations.js";
 import { accountModels, arrange, balance, keysAction, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -394,6 +395,12 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "POST" && path === "/api/keys") return writeKey(req, env, catalog, caller);
   const deleteProvider = /^\/api\/providers\/([^/]+)$/.exec(path);
   if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]));
+
+  // The sessions this gateway served itself: rebuilt from the ledger, never
+  // from an agent's files.
+  if (req.method === "GET" && (path === "/api/sessions" || path === "/api/sessions/one")) {
+    return conversationsRoute(env, url);
+  }
 
   // The masking page: its allow list and a preview of what a request carries.
   const maskingAction = /^\/api\/masking\/([a-z]+)$/.exec(path);

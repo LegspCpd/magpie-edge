@@ -1,0 +1,72 @@
+# The port, package by package
+
+magpie is 2.1 million lines of Go across 139 packages. A Cloud Function is a
+different machine from the one that code was written for — no disk, no browser,
+no user's agents, no long-lived process — so "port everything" is not "port
+every package". This page is the map: every package, what it does, and where it
+stands here. The status is one of
+
+- **ported** — a module under `cloud-functions/lib/` does its job on this side;
+- **pending** — portable, not written yet (the work list);
+- **n/a (machine)** — its job needs the computer it runs on (a user's agent
+  files, the tray, the window, a long-lived process). Its *page* answers with an
+  empty shape or a 501 that says which machine it would need.
+
+Measured by `git ls-files '*.go' | xargs wc -l`, newest first.
+
+## The gateway and what serves it
+
+| Package | Lines | Job | Here |
+| --- | --- | --- | --- |
+| `gateway` | 625,587 | The local gateway: four wire APIs, translation, routing, failover, streaming, artifacts, MCP hub | **ported** in `lib/gateway.ts`, `ir.ts`, `chat.ts`, `anthropic.ts`, `responses.ts`, `gemini.ts`, `routing.ts`, `app.ts` (the artifact host and the MCP hub are **pending**) |
+| `provider` | 325,638 | Vendors, models, keys, subscription accounts, quotas, presets | **ported** in `lib/presets.ts`, `vendor`s (accounts), `model.ts`, `providerapi.ts`, `keys.ts`; the subscription *sign-in flows* are **n/a** (they read a machine's keychain) — imported sign-ins instead |
+| `agent` | 233,773 | ~100 coding agents: detection and config wiring | **n/a (machine)**: it edits another app's files on someone's computer. The Agents page answers an empty list |
+| `gui` | 154,074 | The Wails desktop shell and the JSON API behind the window | **partly ported**: the JSON API's gateway/provider/routing/usage/settings routes are served (`lib/app.ts`); the window, tray and native calls are **n/a** |
+| `library` | 153,650 | Instructions, MCP servers, skills, hooks written into agents | **n/a (machine)** for the writing; **pending** for serving them to a client that asks (an MCP server of its own) |
+| `sessions` | 104,620 | Reading each agent's own session files | **n/a (machine)** for the files; **ported** for the gateway's own conversations (`lib/conversations.ts`, `/api/sessions`), which are rebuilt from the ledger by the session id the agent sends |
+| `cli` | 60,690 | The `magpie` command | **n/a**: a deployment has no terminal; its *settings* and *providers* commands are the API |
+| `usage` | 55,848 | The ledger, its caches and exports | **ported** in `lib/usage.ts`, `usageapi.ts`, `pricing.ts` (the binary shard caches are replaced by one row per document) |
+| `plugin` | 53,858 | The JS plugin host (moejs) | **partly**: the plugin *contract* runs in process (`lib/plugins.ts`); the host process is **n/a** |
+| `redact` | 29,861 | Scrubbing secrets out of logs and archives | **ported** in `lib/plugins.ts` (`maskText`, allow list, rules) |
+| `davsync` | 28,813 | WebDAV/S3/GitHub sync and encrypted backups | **n/a (machine)**: it syncs a computer's files |
+| `pii` | 21,212 | The native privacy filter (C++) | **n/a**: a native process with model weights |
+| `update` | 19,267 | Self-update, the launcher, signature checks | **n/a**: the platform serves the deployment |
+| `catalog` | 17,410 | The model catalog and its metadata | **ported** in `lib/presets.ts` and the model list |
+| `proc` | 13,495 | Process control (start, stop, wait) | **n/a (machine)** |
+| `edit` | 12,006 | Editing another app's config files safely | **n/a (machine)** |
+| `tui`, `claudetui`, `tuidrive` | 21,112 | The terminal UI and driving an agent's TUI | **n/a (machine)** |
+| `settings` | 10,546 | The settings document | **ported** in `lib/settings.ts`, `settingsapi.ts` |
+| `netproxy` | 10,340 | Proxies, tunnels, HTTP/1.1 choices | **partly**: a provider's proxy can be set in its config; tunnel modes are **n/a** |
+| `access` | 8,724 | Gateway keys and their limits | **ported** in `lib/keys.ts`, `callerkeys.ts` |
+| `memory` | 8,341 | The memory MCP server and its digest | **pending** (Blob-backed) |
+| `artifact` | 8,190 | Pages agents publish for the user | **pending** (the pages themselves are static, so a Blob-backed host fits) |
+| `backup` | 7,400 | Sealed backup files | **pending**: export/import over Blob holds no secrets |
+| `codexcat` | 5,462 | Codex's own file formats | **n/a (machine)** |
+| `appdir` | 4,850 | Where magpie keeps its files | **n/a**: a function has no files; the Blob store takes its place |
+| `middleware` | 3,913 | The JS gateway middleware chain | **partly**: in-process middleware exists; the JS modules are **n/a** |
+| `usageapi` | 3,543 | The remote usage API | **ported** in `lib/usageapi.ts` |
+| `routes` | 2,699 | Routing strategies | **ported** in `lib/routing.ts` (order, rotation, least-used, weight, smart, cheapest, speed) |
+| `budget` | 2,694 | Per-key spend caps | **pending**: needs prices (there) and a spend store (one document away) |
+| `otlp` | 2,663 | OpenTelemetry export | **pending**: an OTLP/HTTP JSON exporter is small |
+| `masking` | 2,494 | The masking rules editor | **ported** in `maskingapi.ts` |
+| `fasttools`, `skillscan`, `imgmask`, `ppocr`, `imagemcp`, `browsermcp` | 13,000 | Agent-side helpers, local OCR, a browser bridge | **n/a (machine)** |
+
+Everything smaller than ~1,700 lines is a helper (a cache, a lock, a clock, a
+tiny format) that this side either does with the platform's own tools or does
+not need at all; `edge/ROADMAP.md` lists the ones with a page still to answer.
+
+## What "ported" holds to
+
+A package is ported when its behaviour has a module here **and** a test that
+would fail without it. The tests are `tests/*.ts`; `npm test` prints both the
+count and how much of the UI's own `api()` surface is answered.
+
+## What is left, in the order worth doing
+
+1. `memory` — Blob-backed, the MCP server on `/mcp/memory` (the page's reads
+   exist already).
+2. `budget` — a key's spend cap, from the ledger's prices.
+3. `otlp` — traces to a collector, from the ledger's rows.
+4. `artifact` — a page host over static files and Blob.
+5. The gateway's remaining routes: the Ollama API (a small shim), `/v1/magpie/*`
+   reads, the MCP hub.
