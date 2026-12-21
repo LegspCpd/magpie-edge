@@ -203,6 +203,16 @@ token that expires is re-imported: the refresh each package does for itself
 (`refresh_token` flows against the vendor's own token endpoint) is not ported
 yet, and is listed as such in `edge/ROADMAP.md`.
 
+## What a page does that needs a machine
+
+The official UI's pages for agents, sessions, the library, artifacts, sync and
+the window read files that exist on a user's computer. On a deployment they
+answer an **empty shape** (`{sessions: []}`, `{agents: []}`) so a page draws
+nothing rather than an error, and every *write* on those pages answers 501
+with the reason ("installing an agent needs a magpie running on a machine").
+`settings.unsupported` names any switch the page stored that this deployment
+cannot act on, so a settings file shows it rather than pretending.
+
 ## Where the pieces live
 
 | File | Job |

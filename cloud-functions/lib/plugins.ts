@@ -26,7 +26,7 @@ export interface PluginHooks {
 export interface Plugin {
   id: string;
   name: string;
-  kind: "middleware" | "routing" | "tool" | "observability" | "sessions" | "library";
+  kind: "middleware" | "routing" | "tool" | "observability" | "sessions" | "library" | "page";
   summary: string;
   hooks?: PluginHooks;
   /** Whether it does anything for this deployment, from the settings. */
@@ -91,7 +91,28 @@ export const BUILTINS: readonly Plugin[] = [
     enabledBy: () => true,
   },
   {
+    id: "gateway",
+    name: "Gateway page",
+    kind: "page",
+    summary: "The gateway's address, its keys, and the clients that reach it",
+    enabledBy: () => true,
+  },
+  {
+    id: "routing",
+    name: "Routing page",
+    kind: "page",
+    summary: "Each request as the gateway routes it, and the routing groups",
+    enabledBy: () => true,
+  },
+  {
     id: "usage",
+    name: "Usage page",
+    kind: "page",
+    summary: "The ledger's heatmap, each model's price, and what a key has used",
+    enabledBy: () => true,
+  },
+  {
+    id: "usage-ledger",
     name: "Usage ledger",
     kind: "observability",
     summary: "One row per request, in Blob",
@@ -228,4 +249,32 @@ export function restoreText(text: string, masks: Map<string, string>): string {
   let out = text;
   for (const [placeholder, value] of masks) out = out.split(placeholder).join(value);
   return out;
+}
+
+
+/**
+ * The Plugins page's feature list (`applyFeatures` in app.js): each plugin a
+ * `{id, name, sub, on, broken}`, and a feature off hides its page.
+ *
+ * A machine-only plugin is listed `broken` (the page shows why) and off, so a
+ * deployment does not draw a Library or Sessions page with nothing behind it.
+ * What the operator switched is kept in `settings.builtinsOn`.
+ */
+export function featuresList(settings: Settings, plugins: readonly Plugin[] = BUILTINS): Record<string, unknown>[] {
+  const chosen = (settings["builtinsOn"] ?? {}) as Record<string, boolean>;
+  return plugins.map((plugin) => {
+    const broken = plugin.unavailable;
+    // On means the page behind it works here, not that it is acting on this
+    // request: `redact` is on while the operator switches masking itself.
+    const on = !broken && chosen[plugin.id] !== false;
+    return {
+      id: plugin.id,
+      name: plugin.name,
+      sub: plugin.summary,
+      on,
+      broken,
+      inUse: 0,
+      use: broken ? undefined : "on",
+    };
+  });
 }

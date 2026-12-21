@@ -35,6 +35,10 @@ export async function providerAction(req: Request, env: Env, caller: Caller, poo
       return remove(env, pool, id, isAdmin);
     case "test":
       return test(env, pool, id);
+    case "detect":
+      return detect(env, pool, id);
+    case "move":
+      return move(env, pool, input, isAdmin);
     default:
       return json({ error: `action ${action} is not one this deployment serves` }, 501);
   }
@@ -202,6 +206,47 @@ export async function listModels(req: Request, env: Env, pool: ProviderPool): Pr
   } catch (e) {
     return json({ models: [], error: (e as Error).message, millis: Date.now() - started }, 200);
   }
+}
+
+/**
+ * `POST /api/provider/detect`: which of the vendor's APIs answers at its base,
+ * so a custom provider is added with the right one. It asks the model list on
+ * each base the provider has and reports the ones that answered.
+ */
+export async function detect(env: Env, pool: ProviderPool, id: string): Promise<Response> {
+  const provider = pool.providers.find((entry) => entry.id === id);
+  if (!provider) return json({ error: `no provider ${id}` }, 404);
+  const answers: { api: string; ok: boolean; status: number; models: number; millis: number; error?: string }[] = [];
+  for (const [api, base] of Object.entries(provider.base)) {
+    if (!base) continue;
+    const started = Date.now();
+    try {
+      const res = await env.upstream(`${base.replace(/\/+$/, "")}/models`, {
+        headers: authHeaders(provider, api),
+        signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+      });
+      const models = res.ok ? (await modelsOf(res, api)).length : 0;
+      answers.push({ api, ok: res.ok, status: res.status, models, millis: Date.now() - started });
+    } catch (e) {
+      answers.push({ api, ok: false, status: 0, models: 0, millis: Date.now() - started, error: (e as Error).message });
+    }
+  }
+  const winner = answers.find((answer) => answer.ok);
+  return json({ answers, api: winner?.api ?? "" });
+}
+
+/** `POST /api/provider/move`: the order the page drags a provider to. */
+export async function move(env: Env, pool: ProviderPool, input: Record<string, unknown>, isAdmin: boolean): Promise<Response> {
+  if (!isAdmin) return json({ error: "only an admin token may reorder providers" }, 403);
+  const id = typeof input.id === "string" ? input.id : "";
+  const to = Number(input.to);
+  const providers = [...pool.providers];
+  const from = providers.findIndex((provider) => provider.id === id);
+  if (from < 0) return json({ error: `no provider ${id}` }, 404);
+  const [moved] = providers.splice(from, 1);
+  providers.splice(Number.isFinite(to) ? Math.max(0, Math.min(providers.length, Math.floor(to))) : providers.length, 0, moved);
+  await env.store.put("providers.json", providers);
+  return json({ providers: providers.map((provider) => providerCard(provider, isAdmin)) });
 }
 
 /** `POST /api/provider/key`: the card's eye. A deployment only shows it to an admin. */

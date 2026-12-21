@@ -1,0 +1,92 @@
+/**
+ * The masking page's reads: what is allowed through, and a preview.
+ *
+ * `internal/gui/assets/plugins/redact/` is the page; masking itself is the
+ * `redact` plugin in `plugins.ts`, which runs on every request when the
+ * operator turns it on. The page's allow list and its preview are answered
+ * here from the same patterns, so a preview shows what a request would carry.
+ */
+import { json, readJson } from "./http.js";
+import { maskText } from "./plugins.js";
+import { loadSettings } from "./ui.js";
+import { saveSettings } from "./settings.js";
+import type { Env } from "./types.js";
+
+export async function maskingRoute(action: string, req: Request, env: Env, isAdmin: boolean): Promise<Response> {
+  const settings = await loadSettings(env);
+  const allow = Array.isArray(settings["redactAllow"]) ? (settings["redactAllow"] as string[]) : [];
+
+  switch (action) {
+    case "allow":
+      if (req.method === "GET") return json({ allow });
+      if (!isAdmin) return json({ error: "only an admin token may change the allow list" }, 403);
+      return writeAllow(req, env, allow);
+
+    case "clear":
+      if (!isAdmin) return json({ error: "only an admin token may clear the allow list" }, 403);
+      await saveSettings(env.store, { ...settings, redactAllow: [] });
+      return json({ allow: [] });
+
+    case "import": {
+      if (!isAdmin) return json({ error: "only an admin token may import an allow list" }, 403);
+      const body = await readJson(req);
+      if (!body.ok) return json({ error: body.message }, body.status);
+      const input = body.value as { allow?: unknown; words?: unknown; text?: unknown };
+      const words = wordsOf(input.allow ?? input.words ?? input.text);
+      const next = [...new Set([...allow, ...words])].sort();
+      await saveSettings(env.store, { ...settings, redactAllow: next });
+      return json({ allow: next, imported: words.length });
+    }
+
+    case "preview": {
+      const body = await readJson(req);
+      if (!body.ok) return json({ error: body.message }, body.status);
+      const text = String((body.value as Record<string, unknown>).text ?? "");
+      const masks = new Map<string, string>();
+      const masked = maskText(text, masks);
+      return json({
+        text: masked,
+        // The values are never returned: a preview shows where a mask lands,
+        // not what it hid.
+        masked: [...masks.keys()].length,
+        found: [...masks.keys()].map((placeholder) => ({ placeholder, kind: kindOf(placeholder) })),
+        allow,
+      });
+    }
+
+    default:
+      return json(
+        { error: `${action}: the masking page's model files and its rules editor belong to a magpie running on a machine, so this deployment does not serve them` },
+        501,
+      );
+  }
+}
+
+async function writeAllow(req: Request, env: Env, allow: string[]): Promise<Response> {
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const input = body.value as { allow?: unknown; words?: unknown; text?: unknown; remove?: unknown };
+  let next = [...allow];
+  const add = wordsOf(input.allow ?? input.words ?? input.text);
+  if (add.length > 0) next = [...new Set([...next, ...add])];
+  if (Array.isArray(input.remove)) {
+    const drop = new Set(wordsOf(input.remove));
+    next = next.filter((word) => !drop.has(word));
+  } else if (add.length === 0) {
+    next = [];
+  }
+  next.sort();
+  const settings = await loadSettings(env);
+  await saveSettings(env.store, { ...settings, redactAllow: next });
+  return json({ allow: next });
+}
+
+function wordsOf(value: unknown): string[] {
+  if (typeof value === "string") return value.split(/[\n,]/).map((word) => word.trim()).filter((word) => word.length > 0);
+  if (Array.isArray(value)) return value.filter((word): word is string => typeof word === "string" && word.trim().length > 0).map((word) => word.trim());
+  return [];
+}
+
+function kindOf(placeholder: string): string {
+  return placeholder;
+}

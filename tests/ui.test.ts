@@ -138,11 +138,21 @@ describe("plugins", () => {
 
 describe("paths this deployment does not serve", () => {
   it("says so in the UI's own error shape", async () => {
-    const res = await get("/api/davsync/preview");
+    const res = await get("/api/plugins/npm?names=a");
     expect(res.status).toBe(501);
     const body = (await res.json()) as Record<string, any>;
     expect(body.code).toBe("not_on_server");
-    expect(body.error).toContain("davsync/preview");
+    expect(body.error).toContain("plugins/npm");
+  });
+
+  it("answers a machine page's read with an empty shape, not an error", async () => {
+    const sessions = await get("/api/sessions");
+    expect(sessions.status).toBe(200);
+    expect(((await sessions.json()) as Record<string, any>).sessions).toEqual([]);
+
+    const write = await post("/api/sessions/delete", { id: "x" }, { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN });
+    expect(write.status).toBe(501);
+    expect(((await write.json()) as Record<string, any>).error).toContain("machine");
   });
 });
 
@@ -265,5 +275,98 @@ describe("the Settings page's switches", () => {
   it("refuses a switch from a plain key", async () => {
     const res = await post("/api/settings/theme", { theme: "light" }, { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN });
     expect(res.status).toBe(403);
+  });
+});
+
+describe("the Plugins page's features", () => {
+  it("lists a feature per plugin, with the machine-only ones off and why", async () => {
+    const res = await get("/api/plugins/builtin");
+    const body = (await res.json()) as Record<string, any>[];
+    const byId = new Map(body.map((feature) => [feature.id, feature]));
+    expect(byId.get("redact")?.on).toBe(true);
+    // A page with nothing behind it on a server is off and says why.
+    expect(byId.get("library")).toMatchObject({ on: false });
+    expect(byId.get("library")?.broken).toContain("machine");
+  });
+
+  it("keeps what the operator switched", async () => {
+    const store = new MemoryStore();
+    const res = await handle({
+      request: new Request("https://gw.example/api/plugins/builtin", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id: "redact", on: false }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    const body = (await res.json()) as Record<string, any>[];
+    expect(body.find((feature) => feature.id === "redact")?.on).toBe(false);
+    // And it survives the next read, from the settings it was written to.
+    const again = await handle({
+      request: new Request("https://gw.example/api/plugins/builtin", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    const next = (await again.json()) as Record<string, any>[];
+    expect(next.find((feature) => feature.id === "redact")?.on).toBe(false);
+  });
+});
+
+describe("the masking page and a provider's APIs", () => {
+  it("previews what a request would carry, without returning the secret", async () => {
+    const res = await post("/api/masking/preview", { text: "key sk-live-abcdef123456 and a@b.co" }, { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.text).not.toContain("sk-live-abcdef123456");
+    expect(body.text).toContain("magpie:");
+    expect(body.found.length).toBeGreaterThan(0);
+    // The preview never hands back what it hid.
+    expect(JSON.stringify(body)).not.toContain("sk-live-abcdef123456");
+  });
+
+  it("keeps an allow list", async () => {
+    const store = new MemoryStore();
+    const wrote = await handle({
+      request: new Request("https://gw.example/api/masking/allow", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ allow: ["example.com", "internal-host"] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    const body = (await wrote.json()) as Record<string, any>;
+    expect(body.allow).toEqual(["example.com", "internal-host"]);
+
+    const read = await handle({
+      request: new Request("https://gw.example/api/masking/allow", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(((await read.json()) as Record<string, any>).allow).toEqual(["example.com", "internal-host"]);
+  });
+
+  it("detects which of a provider's APIs answers", async () => {
+    const upstream = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/responses")) return new Response("nope", { status: 404 });
+      return new Response(JSON.stringify({ data: [{ id: "m1" }] }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const res = await handle({
+      request: new Request("https://gw.example/api/provider/detect", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id: "openai" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "openai=sk-1" },
+      store: new MemoryStore(),
+      upstream,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.answers.length).toBeGreaterThan(0);
+    // Every base the provider has is probed; the first that answered is named.
+    expect(body.api).not.toBe("");
+    expect(body.answers.every((answer: { ok: boolean }) => answer.ok)).toBe(true);
   });
 });

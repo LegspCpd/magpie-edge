@@ -14,12 +14,15 @@ import type { IrUsage } from "./ir.js";
 import { checkKey, type Caller } from "./keys.js";
 import { recentRows, summarise } from "./usage.js";
 import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
-import { BUILTINS, pluginState } from "./plugins.js";
+import { BUILTINS, featuresList, pluginState } from "./plugins.js";
 import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugins } from "./vendors/accounts.js";
 import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
 import { groupAction, groupsListRoute } from "./groupsapi.js";
 import { heatmapRoute, modelPriceRoute, usageAction } from "./usageapi.js";
 import { settingsAction } from "./settingsapi.js";
+import { gatewayCallRoute, pluginPagesRoute } from "./pagesapi.js";
+import { maskingRoute } from "./maskingapi.js";
+import { machinePage } from "./emptypages.js";
 import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -188,6 +191,30 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       ],
     });
   }
+  if (req.method === "GET" && path === "/api/plugin-pages") {
+    return pluginPagesRoute();
+  }
+  if (req.method === "GET" && path === "/api/gateway/call") {
+    return gatewayCallRoute(env, url, (limit) => recentRows(env, limit));
+  }
+  // The Plugins page's feature list: what is on, and what cannot run here.
+  if (path === "/api/plugins/builtin") {
+    if (req.method === "GET") return json(featuresList(await loadSettings(env)));
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change plugins" }, 403);
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: { message: body.message } }, body.status);
+    const input = body.value as { id?: string; on?: boolean; config?: unknown };
+    const settings = await loadSettings(env);
+    const chosen = { ...((settings["builtinsOn"] ?? {}) as Record<string, boolean>) };
+    if (typeof input.id === "string" && typeof input.on === "boolean") chosen[input.id] = input.on;
+    const next = { ...settings, builtinsOn: chosen } as typeof settings;
+    await (await import("./settings.js")).saveSettings(env.store, next);
+    return json(featuresList(next));
+  }
+  if (req.method === "GET" && path === "/api/plugins/agents") {
+    // Agent plugins: none, this deployment installs no agents.
+    return json([]);
+  }
   if (req.method === "GET" && path === "/api/accounts") {
     const accounts = await listAccounts(env.store);
     return json({ accounts: accounts.map(maskedAccount), vendors: vendorPlugins() });
@@ -256,7 +283,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // The Providers page's write side. The page calls one path per action
   // (`provider/save`, `provider/delete`, `provider/test`, in app.js), and the
   // Go app serves them through one dispatch; both spellings land here.
-  const providerActionPath = /^\/api\/provider(?:\/(save|delete|test))?$/.exec(path);
+  const providerActionPath = /^\/api\/provider(?:\/(save|delete|test|detect|move))?$/.exec(path);
   if (req.method === "POST" && providerActionPath) {
     const action = providerActionPath[1];
     if (!action) return providerAction(req, env, caller, catalog, isAdmin(env, caller));
@@ -285,9 +312,17 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   const deleteProvider = /^\/api\/providers\/([^/]+)$/.exec(path);
   if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]));
 
-  // A page that asks for something this deployment does not serve yet is told
-  // so in its own shape, rather than by a 404 it cannot parse.
-  if (path.startsWith("/api/")) return notOnServer(path.slice("/api/".length));
+  // The masking page: its allow list and a preview of what a request carries.
+  const maskingAction = /^\/api\/masking\/([a-z]+)$/.exec(path);
+  if (maskingAction) return maskingRoute(maskingAction[1], req, env, isAdmin(env, caller));
+
+  // A page whose content lives on someone's machine: an empty read, or a
+  // write that says which machine it would need.
+  if (path.startsWith("/api/")) {
+    const machine = machinePage(path.slice("/api/".length), req.method);
+    if (machine) return machine;
+    return notOnServer(path.slice("/api/".length));
+  }
 
   return json({ error: { message: `no route for ${req.method} ${path}`, type: "not_found" } }, 404);
 }
