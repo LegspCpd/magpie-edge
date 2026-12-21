@@ -113,3 +113,47 @@ describe("the Routing page's groups", () => {
     expect(((await community.json()) as Record<string, any>).error).toContain("machine");
   });
 });
+
+describe("the Usage page's ledger reads", () => {
+  it("draws a heatmap of the days the ledger has", async () => {
+    const store = new MemoryStore();
+    await store.put("usage/index.json", ["a", "b"]);
+    await store.put("usage/row/a.json", { at: Date.UTC(2026, 11, 19, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1000, outTokens: 500, cacheReadTokens: 0 });
+    await store.put("usage/row/b.json", { at: Date.UTC(2026, 11, 20, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 2000, outTokens: 100, cacheReadTokens: 0 });
+
+    const res = await call("/api/usage/heatmap", {}, store, CLIENT);
+    const body = (await res.json()) as Record<string, any>;
+    expect(res.status).toBe(200);
+    expect(body.from).toBe("2026-12-19");
+    expect(body.to).toBe("2026-12-20");
+    expect(body.days[0]).toMatchObject({ date: "2026-12-19", calls: 1, tokens: 1500 });
+    expect(body.days[1].tokens).toBe(2100);
+    // A priced model reports a cost per day, which the heatmap can draw.
+    expect(body.days[0].cost).toBeGreaterThan(0);
+  });
+
+  it("answers a model's price and keeps the operator's own", async () => {
+    const store = new MemoryStore();
+    const read = await call("/api/model-price?model=deepseek/deepseek-v4-pro", {}, store, CLIENT);
+    const body = (await read.json()) as Record<string, any>;
+    expect(body.price.input).toBeGreaterThan(0);
+
+    await post("/api/model-price", { model: "deepseek/deepseek-v4-pro", price: { input: 1, output: 2 } }, store);
+    const again = await call("/api/model-price?model=deepseek/deepseek-v4-pro", {}, store, CLIENT);
+    expect(((await again.json()) as Record<string, any>).price).toMatchObject({ input: 1, output: 2 });
+  });
+
+  it("clears the ledger only for an admin, and says which switches need a machine", async () => {
+    const store = new MemoryStore();
+    await store.put("usage/index.json", ["a"]);
+    const plain = await post("/api/usage/clear", {}, store, CLIENT);
+    expect(plain.status).toBe(403);
+
+    const admin = await post("/api/usage/clear", {}, store);
+    expect(admin.status).toBe(200);
+    expect(await store.get("usage/index.json")).toEqual([]);
+
+    const sessions = await post("/api/usage/archive", {}, store);
+    expect(sessions.status).toBe(501);
+  });
+});

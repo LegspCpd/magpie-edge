@@ -29,6 +29,8 @@ export interface ModelSpec {
   api?: Protocol;
   /** Reasoning levels the model accepts, lowest first. */
   efforts?: string[];
+  /** The operator's own rate, USD per million tokens, over the built-in table. */
+  price?: { input: number; output: number; cacheRead?: number };
   contextWindow?: number;
 }
 

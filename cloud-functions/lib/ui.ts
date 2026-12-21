@@ -263,6 +263,8 @@ export const UI_SERVED: readonly string[] = [
   "groups/preview",
   "groups/found",
   "groups/history",
+  "usage/heatmap",
+  "model-price",
 ];
 
 /** The paths in `UI_SERVED` that answer a POST rather than a GET. */

@@ -18,6 +18,7 @@ import { BUILTINS, pluginState } from "./plugins.js";
 import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugins } from "./vendors/accounts.js";
 import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
 import { groupAction, groupsListRoute } from "./groupsapi.js";
+import { heatmapRoute, modelPriceRoute, usageAction } from "./usageapi.js";
 import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -231,6 +232,18 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "GET" && (path === "/v1/magpie/usage" || path === "/api/usage")) {
     const rows = await recentRows(env);
     return json({ summary: summarise(rows), requests: rows.slice(-100).reverse() });
+  }
+  // The Usage page: its heatmap, a model's price, and the switches that make
+  // sense over a ledger in Blob.
+  if (req.method === "GET" && (path === "/api/usage/heatmap" || path === "/api/usage/heatmap/")) {
+    return heatmapRoute({ recent: (limit) => recentRows(env, limit) }, url);
+  }
+  if (path === "/api/model-price") {
+    return modelPriceRoute(env, req, url);
+  }
+  const usageActionPath = /^\/api\/usage\/([a-z/-]+)$/.exec(path);
+  if (req.method === "POST" && usageActionPath) {
+    return usageAction(usageActionPath[1], req, env, isAdmin(env, caller));
   }
 
   // The Providers page's write side. The page calls one path per action
