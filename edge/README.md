@@ -140,7 +140,11 @@ runs it.
 Locally, `npm run check` is the same minute: typecheck, static audit, tests,
 build. `npm run dev` then serves the deployment on `http://127.0.0.1:3426` the
 way the platform does — `edge/dist/public` in front, the function behind it —
-and `npm run e2e` proves the call path itself: it stands up a vendor on loopback,
+and `edge/UPSTREAM-ISSUES.md` is the triage of the original's own open issues —
+which belong to a gateway and which to the desktop app — with the ones fixed
+here named.
+
+`npm run e2e` proves the call path itself: it stands up a vendor on loopback,
 starts the deployment against it, and walks a whole call, a streamed one, the
 model list, the ledger, the sessions, the MCP server and a plugin page's own
 reads — thirteen checks, no mocks inside the deployment.
