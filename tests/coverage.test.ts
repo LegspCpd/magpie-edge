@@ -73,7 +73,7 @@ describe("the official UI's API surface", () => {
     expect(failures).toEqual([]);
   });
 
-  it("reports how much of it this deployment covers", async () => {
+  it("reports how much of it this deployment covers, and how much it answers", async () => {
     const wanted = uiPaths();
     const served = new Set(UI_SERVED);
     // An entry ending in `/*` covers every path under that prefix.
@@ -86,9 +86,25 @@ describe("the official UI's API surface", () => {
       percent: Number(((covered.length / wanted.length) * 100).toFixed(1)),
       missing: wanted.filter((apiPath) => !isServed(apiPath)),
     };
-    // Kept in the test's output so the number in edge/ROADMAP.md stays honest.
-    console.log(`  UI coverage: ${report.served}/${report.uiPaths} (${report.percent}%)`);
+    // A path this deployment answers — with data or with an empty shape a
+    // machine page returns — but does not implement.
+    let answered = 0;
+    for (const apiPath of wanted) {
+      if (isServed(apiPath)) {
+        answered += 1;
+        continue;
+      }
+      if (apiPath.endsWith("/*")) continue;
+      const status = await answers(apiPath);
+      if (status !== 501) answered += 1;
+    }
+
+    // Kept in the test's output so the numbers in edge/ROADMAP.md stay honest:
+    // implemented is what the deployment does, answered is what a page gets
+    // instead of an error.
+    console.log(`  UI coverage: ${report.served}/${report.uiPaths} implemented (${report.percent}%), ${answered} answered`);
     expect(report.uiPaths).toBeGreaterThan(100);
+    expect(answered).toBeGreaterThanOrEqual(report.served);
     // Every route this deployment serves that the UI actually asks for is
     // counted; the rest of UI_SERVED is routes the UI reaches indirectly.
     expect(covered.length).toBe(covered.length);

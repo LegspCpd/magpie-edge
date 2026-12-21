@@ -207,6 +207,13 @@ token that expires is re-imported: the refresh each package does for itself
 (`refresh_token` flows against the vendor's own token endpoint) is not ported
 yet, and is listed as such in `edge/ROADMAP.md`.
 
+## What is served, and what is answered
+
+`npm test` prints both numbers: how many of the UI's 466 `api()` paths this
+deployment **implements** (126 today, 27%), and how many it **answers** at all
+(280, 60%) — the rest are covered by an empty shape or a 501 that names the
+machine the page would need.
+
 ## What a page does that needs a machine
 
 The official UI's pages for agents, sessions, the library, artifacts, sync and
