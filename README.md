@@ -42,7 +42,10 @@ output folder `edge/dist/public`, and at least one environment variable:
 | `MAGPIE_KEYS` | `magpie,sk-live-1:work:claude` | Tokens allowed in (`token`, or `token:name:agent`) |
 | `MAGPIE_PROVIDERS` | `deepseek=sk-…,moonshot=api.moonshot.cn/v1\|sk-…` | Preset and key, an optional `base\|` before it |
 | `MAGPIE_GROUPS` | `opus=anthropic/claude-opus-4-9,openrouter/…\|smart` | Groups by `;`, members by `,`, the mode after `\|` |
-| `MAGPIE_ADMIN_TOKEN` | `adm-…` | The only token that may write providers, keys, settings, sync |
+| `MAGPIE_ADMIN_USER` | `you@example.com` | The admin's username or email — with the password, the login the deployment opens on |
+| `MAGPIE_ADMIN_PASSWORD` | `a long passphrase` | The admin's password. **Set it**: without it there is no account and the pages answer everyone who holds a key |
+| `MAGPIE_ADMIN_TOKEN` | `adm-…` | A token a program may use instead of the login |
+| `MAGPIE_SESSION_SECRET` | any long random string | Signs the login cookie; without it one is derived from the account |
 | `MAGPIE_ALLOW_ANONYMOUS` | `1` | Serve callers with no key — **only** for a gateway you keep private |
 | `MAGPIE_SETTINGS` | `{"theme":"dark","maskSecrets":true}` | Settings fields a `settings.json` would hold |
 | `DATABASE_URL` | `postgres://…` | Keep everything in Postgres (Neon) instead of Blob |
@@ -57,8 +60,10 @@ claude
 ```
 
 The web UI is the official one: `internal/gui/assets`, copied by the build —
-never a rewrite. It is signed in by `/boot.js?key=<token>`, which sets the
-cookie its `api()` calls carry.
+never a rewrite. Sign in at `/login` (the admin account above); the session is
+an HttpOnly cookie, and `/boot.js` hands the page the gateway key it calls with.
+An agent's wire API (`/v1/chat/completions`, `/v1/messages`, `/v1/models`, the
+Ollama API) is never behind the login: it has its own gateway key.
 
 ## What it does, and what it leaves to a machine
 

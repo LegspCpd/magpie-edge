@@ -11,7 +11,7 @@ import { loadCatalog } from "./config.js";
 import { handleCompletion, parse, resolveModel } from "./gateway.js";
 import { errorResponse, json, readJson, text } from "./http.js";
 import type { IrUsage } from "./ir.js";
-import { checkKey, type Caller } from "./keys.js";
+import { checkKey, tokenOf, type Caller } from "./keys.js";
 import { recentRows, summarise } from "./usage.js";
 import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
 import { BUILTINS, featuresList, pluginState } from "./plugins.js";
@@ -28,6 +28,7 @@ import { routeOf, traceOf } from "./sessionreads.js";
 import { artifactsRoute, servePage } from "./artifacts.js";
 import { ollamaChat, ollamaShow, ollamaTags, ollamaVersion } from "./ollama.js";
 import { mcpHub } from "./mcphub.js";
+import { loginPage, loginRequired, loginRoute, logoutRoute, sameSecret, sessionOf, sessionRoute } from "./auth.js";
 import { memoryMCP, memoryRoute } from "./memoryapi.js";
 import { agentDeleteRoute, agentSyncRoute, librarySyncRoute, sessionSyncRoute } from "./syncapi.js";
 import { accountModels, arrange, balance, keysAction, listModels, providerAction, revealKey } from "./providerapi.js";
@@ -152,6 +153,46 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     // first turn, and it holds no secret.
     return json(modelList(catalog.providers, catalog.groups, url));
   }
+  // The admin's own account: the page to sign in on, the form it posts, the
+  // session it can read, and the way out.
+  if (req.method === "GET" && (path === "/login" || path === "/login/")) {
+    return loginPage(env, url.searchParams.get("failed") === "1");
+  }
+  if (req.method === "POST" && path === "/login") {
+    const answer = await loginRoute(env, req, env.now());
+    const contentType = req.headers.get("content-type") ?? "";
+    if (!contentType.includes("application/json")) {
+      // The page's own form: a browser wants the page back, not JSON.
+      return answer.ok
+        ? new Response(null, { status: 303, headers: { location: "/", "set-cookie": answer.headers.get("set-cookie") ?? "" } })
+        : new Response(null, { status: 303, headers: { location: "/login?failed=1" } });
+    }
+    return answer;
+  }
+  if (req.method === "POST" && path === "/logout") {
+    return logoutRoute(req);
+  }
+  if (req.method === "GET" && path === "/api/session") {
+    return sessionRoute(env, req, env.now());
+  }
+
+  const session = await sessionOf(env, req, env.now());
+  if (loginRequired(env) && !session && needsLogin(path) && !adminTokenMatches(req, env)) {
+    // The page's own boot script sends the browser to the form, so opening the
+    // deployment lands on it instead of on a half-drawn window.
+    if (path === "/boot.js") {
+      return new Response('location.replace("/login");', {
+        status: 200,
+        headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+    // A browser gets the page; a program gets the reason.
+    if ((req.headers.get("accept") ?? "").includes("text/html")) {
+      return new Response(null, { status: 303, headers: { location: "/login", "cache-control": "no-store" } });
+    }
+    return json({ error: "sign in first: this deployment has an admin account", code: "login_required" }, 401);
+  }
+
   // A page an agent published, served as itself (the page is the user's own).
   const pagePath = /^\/a\/([A-Za-z0-9-]+)$/.exec(path);
   if (req.method === "GET" && pagePath) return servePage(env, pagePath[1]);
@@ -178,7 +219,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
 
   if (!auth.ok) return errorResponse(protocolOfPath(path), auth.status ?? 401, auth.message ?? "unauthorized", "authentication_error");
-  const caller = auth.caller!;
+  // A signed-in browser is the operator: the same rights the admin token has.
+  const caller: Caller = session ? { ...auth.caller!, admin: true } : auth.caller!;
+  const admin = isAdmin(env, caller);
 
   // The four wire APIs.
   if (req.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions")) {
@@ -218,17 +261,17 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // settings document, as the page assigns it.
   const settingsField = /^\/api\/settings\/([a-z][a-z0-9-]*)$/.exec(path);
   if (settingsField) {
-    return settingsAction(settingsField[1], req, env, isAdmin(env, caller));
+    return settingsAction(settingsField[1], req, env, admin);
   }
   if (req.method === "POST" && path === "/api/settings") {
     // Settings are global: masking, sharing and the rest are every caller's.
-    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change settings" }, 403);
+    if (!admin) return json({ error: "only an admin token may change settings" }, 403);
     return settingsWrite(req, env);
   }
   if (req.method === "GET" && path === "/api/providers") {
     // An admin owns these headers and draws them in the editor; a gateway key
     // sees the names alone.
-    return providersRoute(catalog, url, { revealHeaders: isAdmin(env, caller) });
+    return providersRoute(catalog, url, { revealHeaders: admin });
   }
   if (req.method === "GET" && path === "/api/providers/groups") {
     return groupsRoute(catalog);
@@ -266,7 +309,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // The Plugins page's feature list: what is on, and what cannot run here.
   if (path === "/api/plugins/builtin") {
     if (req.method === "GET") return json(featuresList(await loadSettings(env)));
-    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change plugins" }, 403);
+    if (!admin) return json({ error: "only an admin token may change plugins" }, 403);
     const body = await readJson(req);
     if (!body.ok) return json({ error: { message: body.message } }, body.status);
     const input = body.value as { id?: string; on?: boolean; config?: unknown };
@@ -279,7 +322,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (req.method === "POST" && path === "/api/plugins/off") {
     // The Plugins page switches a vendor plugin off (and on again).
-    if (!isAdmin(env, caller)) return json({ error: "only an admin token may change plugins" }, 403);
+    if (!admin) return json({ error: "only an admin token may change plugins" }, 403);
     const body = await readJson(req);
     if (!body.ok) return json({ error: { message: body.message } }, body.status);
     const input = body.value as { spec?: unknown; off?: unknown };
@@ -302,7 +345,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return json({ accounts: accounts.map(maskedAccount), vendors: vendorPlugins() });
   }
   if (req.method === "POST" && path === "/api/accounts/import") {
-    if (!isAdmin(env, caller)) return json({ error: "only an admin token may import an account" }, 403);
+    if (!admin) return json({ error: "only an admin token may import an account" }, 403);
     const body = await readJson(req);
     if (!body.ok) return json({ error: { message: body.message } }, body.status);
     const result = await importAccount(env.store, body.value as import("./vendors/accounts.js").ImportInput, env.now());
@@ -311,7 +354,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   const accountDelete = /^\/api\/accounts\/([^/]+)\/([^/]+)$/.exec(path);
   if (req.method === "DELETE" && accountDelete) {
-    if (!isAdmin(env, caller)) return json({ error: "only an admin token may delete an account" }, 403);
+    if (!admin) return json({ error: "only an admin token may delete an account" }, 403);
     const removed = await deleteAccount(env.store, decodeURIComponent(accountDelete[1]), decodeURIComponent(accountDelete[2]));
     return removed ? json({ ok: true }) : json({ error: "no such account" }, 404);
   }
@@ -320,7 +363,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   const groupActionPath = /^\/api\/groups\/([a-z]+)$/.exec(path);
   if (req.method === "POST" && groupActionPath && groupActionPath[1] !== "template" && groupActionPath[1] !== "patterns") {
-    return groupAction(groupActionPath[1], req, env.store, { ...catalog, recent: (limit) => recentRows(env, limit) }, isAdmin(env, caller));
+    return groupAction(groupActionPath[1], req, env.store, { ...catalog, recent: (limit) => recentRows(env, limit) }, admin);
   }
   if (req.method === "GET" && (path === "/api/groups/template" || path === "/api/groups/patterns")) {
     // The Routing page offers templates and saved matching patterns; this
@@ -340,10 +383,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   const callerKeyAction = /^\/api\/caller-keys\/([a-z-]+)$/.exec(path);
   if (req.method === "POST" && callerKeyAction) {
-    return keyAction(callerKeyAction[1], req, env, catalog, isAdmin(env, caller));
+    return keyAction(callerKeyAction[1], req, env, catalog, admin);
   }
   if (path === "/api/artifacts") {
-    return artifactsRoute(env, req, url, isAdmin(env, caller));
+    return artifactsRoute(env, req, url, admin);
   }
   if (req.method === "GET" && path === "/v1/magpie/quotas") {
     // No subscription allowance is read here: a deployment pools keys, and a
@@ -381,11 +424,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return usageRequestsRoute({ recent: (limit) => recentRows(env, limit) }, url, own);
   }
   if (path === "/api/model-price") {
-    return modelPriceRoute(env, req, url, isAdmin(env, caller));
+    return modelPriceRoute(env, req, url, admin);
   }
   const usageActionPath = /^\/api\/usage\/([a-z/-]+)$/.exec(path);
   if (req.method === "POST" && usageActionPath) {
-    return usageAction(usageActionPath[1], req, env, isAdmin(env, caller));
+    return usageAction(usageActionPath[1], req, env, admin);
   }
 
   // The Providers page's write side. The page calls one path per action
@@ -410,11 +453,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   };
   if (req.method === "POST" && providerActionPath) {
     const action = providerActionPath[1];
-    if (!action) return providerAction(req, env, caller, pool, isAdmin(env, caller));
+    if (!action) return providerAction(req, env, caller, pool, admin);
     const body = await readJson(req);
     if (!body.ok) return json({ error: { message: body.message } }, body.status);
     const withAction = { ...(body.value as Record<string, unknown>), action };
-    return providerAction(jsonRequest(req, withAction), env, caller, pool, isAdmin(env, caller));
+    return providerAction(jsonRequest(req, withAction), env, caller, pool, admin);
   }
   if (req.method === "POST" && path === "/api/provider/models") {
     return listModels(req, env, catalog);
@@ -423,28 +466,28 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return accountModels(req, catalog);
   }
   if (req.method === "POST" && path === "/api/provider/balance") {
-    return balance(req, env, catalog, isAdmin(env, caller));
+    return balance(req, env, catalog, admin);
   }
   if (req.method === "POST" && path === "/api/provider/key") {
-    return revealKey(req, env, catalog, isAdmin(env, caller));
+    return revealKey(req, env, catalog, admin);
   }
   const keysActionPath = /^\/api\/keys\/(import|rename|replace|remove)$/.exec(path);
   if (req.method === "POST" && keysActionPath) {
-    return keysAction(keysActionPath[1], req, env, { ...catalog, sourceOf: (id: string) => (catalog.accountProviders?.includes(id) ? "an imported account" : "MAGPIE_PROVIDERS") }, isAdmin(env, caller));
+    return keysAction(keysActionPath[1], req, env, { ...catalog, sourceOf: (id: string) => (catalog.accountProviders?.includes(id) ? "an imported account" : "MAGPIE_PROVIDERS") }, admin);
   }
   if (req.method === "POST" && path === "/api/providers/arrange") {
-    return arrange(req, env, catalog, isAdmin(env, caller));
+    return arrange(req, env, catalog, admin);
   }
 
   // Writes: a provider, a group or a key, kept in the store the gateway reads.
-  if (req.method === "POST" && path === "/api/providers") return writeProvider(req, env, catalog, caller);
+  if (req.method === "POST" && path === "/api/providers") return writeProvider(req, env, catalog, caller, admin);
   if (req.method === "POST" && (path === "/api/groups" || path === "/api/groups/save")) {
     if (catalog.unknown) return storeUnknown();
-    return writeGroup(req, env, catalog, caller);
+    return writeGroup(req, env, catalog, caller, admin);
   }
-  if (req.method === "POST" && path === "/api/keys") return writeKey(req, env, catalog, caller);
+  if (req.method === "POST" && path === "/api/keys") return writeKey(req, env, catalog, caller, admin);
   const deleteProvider = /^\/api\/providers\/([^/]+)$/.exec(path);
-  if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]));
+  if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]), admin);
 
   // The state a machine keeps for itself, held here so another machine (or the
   // same one after a reinstall) can apply it: agents' configs, the library,
@@ -452,32 +495,32 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (path.startsWith("/api/sync/")) {
     // A machine's own state — an agent's config, MCP servers' headers and env,
     // sessions — is the operator's: a gateway key reads and writes none of it.
-    if (!isAdmin(env, caller)) return json({ error: "only an admin token may read or change a machine's synced state" }, 403);
+    if (!admin) return json({ error: "only an admin token may read or change a machine's synced state" }, 403);
     const rest = path.slice("/api/sync/".length);
-    if (rest === "library") return librarySyncRoute(env, req, isAdmin(env, caller));
-    if (rest === "sessions") return sessionSyncRoute(env, req, isAdmin(env, caller));
-    if (rest === "agents") return agentSyncRoute(env, req, "", isAdmin(env, caller));
+    if (rest === "library") return librarySyncRoute(env, req, admin);
+    if (rest === "sessions") return sessionSyncRoute(env, req, admin);
+    if (rest === "agents") return agentSyncRoute(env, req, "", admin);
     if (rest.startsWith("agents/")) {
       const id = decodeURIComponent(rest.slice("agents/".length));
-      if (req.method === "DELETE") return agentDeleteRoute(env, id, isAdmin(env, caller));
-      return agentSyncRoute(env, req, id, isAdmin(env, caller));
+      if (req.method === "DELETE") return agentDeleteRoute(env, id, admin);
+      return agentSyncRoute(env, req, id, admin);
     }
     return json({ error: `no sync route ${rest}` }, 404);
   }
 
   // One MCP server for every agent: the tools this deployment offers.
   if (path === "/mcp") {
-    return mcpHub(env, req, catalog, { admin: isAdmin(env, caller) }, env.store.persistent !== false);
+    return mcpHub(env, req, catalog, { admin: admin }, env.store.persistent !== false);
   }
 
   // Memory: the notes an agent keeps, over MCP and for the page.
   if (path === "/mcp/memory") {
     // The MCP server's reads (tools/list, memory_search) answer on a
     // deployment with no store; only memory_add is refused, where it is asked.
-    return memoryMCP(env, req, isAdmin(env, caller), env.store.persistent !== false);
+    return memoryMCP(env, req, admin, env.store.persistent !== false);
   }
   if (path === "/api/memory" || path.startsWith("/api/memory/")) {
-    return memoryRoute(env, req, url, isAdmin(env, caller));
+    return memoryRoute(env, req, url, admin);
   }
 
   // The sessions this gateway served itself: rebuilt from the ledger, never
@@ -488,7 +531,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
 
   // The masking page: its allow list and a preview of what a request carries.
   const maskingAction = /^\/api\/masking\/([a-z]+)$/.exec(path);
-  if (maskingAction) return maskingRoute(maskingAction[1], req, env, isAdmin(env, caller));
+  if (maskingAction) return maskingRoute(maskingAction[1], req, env, admin);
 
   // A page whose content lives on someone's machine: an empty read, or a
   // write that says which machine it would need.
@@ -562,8 +605,9 @@ function maskKey(key: GatewayKey): Record<string, unknown> {
   };
 }
 
-async function writeProvider(req: Request, env: Env, catalog: { providers: Provider[]; groups: Group[] }, caller: Caller): Promise<Response> {
-  if (!isAdmin(env, caller)) return errorResponse("chat", 403, "only an admin token may write providers", "permission_error");
+async function writeProvider(req: Request, env: Env, catalog: { providers: Provider[]; groups: Group[] }, caller: Caller, admin: boolean): Promise<Response> {
+  if (!admin) return errorResponse("chat", 403, "only an admin token may write providers", "permission_error");
+  void caller;
   const body = await readJson(req);
   if (!body.ok) return json({ error: { message: body.message } }, body.status);
   const input = body.value as Partial<Provider> & { preset?: string };
@@ -586,15 +630,17 @@ async function writeProvider(req: Request, env: Env, catalog: { providers: Provi
   return json({ provider: maskProvider(provider) });
 }
 
-async function deleteProviderRoute(env: Env, catalog: { providers: Provider[] }, caller: Caller, id: string): Promise<Response> {
-  if (!isAdmin(env, caller)) return json({ error: { message: "only an admin token may delete providers" } }, 403);
+async function deleteProviderRoute(env: Env, catalog: { providers: Provider[] }, caller: Caller, id: string, admin: boolean): Promise<Response> {
+  if (!admin) return json({ error: { message: "only an admin token may delete providers" } }, 403);
+  void caller;
   const next = catalog.providers.filter((p) => p.id !== id);
   await env.store.put("providers.json", next);
   return json({ ok: true, deleted: id });
 }
 
-async function writeGroup(req: Request, env: Env, catalog: { groups: Group[] }, caller: Caller): Promise<Response> {
-  if (!isAdmin(env, caller)) return json({ error: { message: "only an admin token may write groups" } }, 403);
+async function writeGroup(req: Request, env: Env, catalog: { groups: Group[] }, caller: Caller, admin: boolean): Promise<Response> {
+  if (!admin) return json({ error: { message: "only an admin token may write groups" } }, 403);
+  void caller;
   const body = await readJson(req);
   if (!body.ok) return json({ error: { message: body.message } }, body.status);
   const input = body.value as Partial<Group> & { members?: unknown };
@@ -626,8 +672,9 @@ async function writeGroup(req: Request, env: Env, catalog: { groups: Group[] }, 
   return json({ group });
 }
 
-async function writeKey(req: Request, env: Env, catalog: { keys: GatewayKey[] }, caller: Caller): Promise<Response> {
-  if (!isAdmin(env, caller)) return json({ error: { message: "only an admin token may write keys" } }, 403);
+async function writeKey(req: Request, env: Env, catalog: { keys: GatewayKey[] }, caller: Caller, admin: boolean): Promise<Response> {
+  if (!admin) return json({ error: { message: "only an admin token may write keys" } }, 403);
+  void caller;
   const body = await readJson(req);
   if (!body.ok) return json({ error: { message: body.message } }, body.status);
   const input = body.value as Partial<GatewayKey>;
@@ -650,7 +697,28 @@ async function writeKey(req: Request, env: Env, catalog: { keys: GatewayKey[] },
   return json({ key: { ...maskKey(key), token } });
 }
 
-function isAdmin(env: Env, caller: Caller): boolean {
+/**
+ * The paths an admin account stands in front of: the pages' API, the machine's
+ * synced state, the MCP servers and the reads a client makes about magpie
+ * itself. The wire APIs an agent calls are not here — an agent has no browser
+ * to sign in with, and its gateway key is what admits it.
+ */
+export function needsLogin(path: string): boolean {
+  if (path.startsWith("/api/")) return true;
+  if (path === "/mcp" || path.startsWith("/mcp/")) return true;
+  if (path.startsWith("/v1/magpie/")) return true;
+  if (path === "/boot.js") return true;
+  return false;
+}
+
+function adminTokenMatches(req: Request, env: Env): boolean {
+  const admin = env.vars["MAGPIE_ADMIN_TOKEN"] ?? "";
+  if (!admin) return false;
+  return sameSecret(tokenOf(req), admin);
+}
+
+function isAdmin(env: Env, caller: Caller, sessioned = false): boolean {
+  if (sessioned) return true;
   const admin = env.vars["MAGPIE_ADMIN_TOKEN"];
   if (caller.admin) return true;
   if (admin) return caller.token === admin;
