@@ -283,6 +283,93 @@ export async function move(env: Env, pool: ProviderPool, input: Record<string, u
 }
 
 /**
+ * `POST /api/provider/balance`: what is left on a provider's key.
+ *
+ * Only vendors with a documented balance read are served: DeepSeek's
+ * `/user/balance`, Moonshot's `/v1/users/me/balance` and SiliconFlow's
+ * `/v1/user/info`. Any other provider answers that this deployment has no
+ * balance read for it rather than guessing an endpoint.
+ */
+export async function balance(req: Request, env: Env, pool: ProviderPool): Promise<Response> {
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const input = body.value as Record<string, unknown>;
+  const id = typeof input.id === "string" ? input.id : "";
+  const provider = pool.providers.find((entry) => entry.id === id);
+  if (!provider) return json({ error: `no provider ${id}` }, 404);
+
+  const base = (provider.base.chat ?? provider.base.anthropic ?? "").replace(/\/+$/, "");
+  const host = (() => {
+    try {
+      return new URL(base).host;
+    } catch {
+      return "";
+    }
+  })();
+  const read = balanceReadFor(host);
+  if (!read) {
+    return json({ balance: null, why: `no balance read is known for ${host || provider.id}` }, 200);
+  }
+
+  const origin = (() => {
+    try {
+      return new URL(base).origin;
+    } catch {
+      return base;
+    }
+  })();
+  const started = Date.now();
+  try {
+    const res = await env.upstream(read.url(origin), { headers: authHeaders(provider, "chat"), signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return json({ balance: null, why: messageOf(text) ?? `${res.status} from ${host}`, millis: Date.now() - started }, 200);
+    }
+    const json_ = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return json({ ...read.parse(json_), millis: Date.now() - started }, 200);
+  } catch (e) {
+    return json({ balance: null, why: (e as Error).message, millis: Date.now() - started }, 200);
+  }
+}
+
+interface BalanceRead {
+  url: (origin: string) => string;
+  parse: (body: Record<string, unknown>) => Record<string, unknown>;
+}
+
+function balanceReadFor(host: string): BalanceRead | undefined {
+  if (host === "api.deepseek.com") {
+    return {
+      url: (origin) => `${origin}/user/balance`,
+      parse: (body) => {
+        const infos = Array.isArray(body.balance_infos) ? (body.balance_infos as Record<string, unknown>[]) : [];
+        const first = infos[0] ?? {};
+        return { available: body.is_available === true, balance: Number(first.total_balance ?? 0), currency: String(first.currency ?? "CNY") };
+      },
+    };
+  }
+  if (host === "api.moonshot.cn") {
+    return {
+      url: (origin) => `${origin}/v1/users/me/balance`,
+      parse: (body) => {
+        const data = (body.data ?? {}) as Record<string, unknown>;
+        return { available: true, balance: Number(data.available_balance ?? 0), currency: "CNY" };
+      },
+    };
+  }
+  if (host === "api.siliconflow.cn") {
+    return {
+      url: (origin) => `${origin}/v1/user/info`,
+      parse: (body) => {
+        const data = (body.data ?? {}) as Record<string, unknown>;
+        return { available: true, balance: Number(data.totalBalance ?? data.balance ?? 0), currency: "CNY" };
+      },
+    };
+  }
+  return undefined;
+}
+
+/**
  * `POST /api/provider/accountmodels`: what one account of a provider serves.
  *
  * An imported vendor account carries its vendor's whole list here — this

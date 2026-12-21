@@ -878,3 +878,45 @@ describe("a provider's key pool", () => {
     expect(res.status).toBe(409);
   });
 });
+
+describe("a provider's balance", () => {
+  it("reads DeepSeek's, and says when it knows no read for another", async () => {
+    const store = new MemoryStore();
+    const upstream = (async (input: string | URL | Request) => {
+      expect(String(input)).toBe("https://api.deepseek.com/user/balance");
+      return new Response(JSON.stringify({ is_available: true, balance_infos: [{ currency: "CNY", total_balance: "42.50" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const res = await handle({
+      request: new Request("https://gw.example/api/provider/balance", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ id: "deepseek" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a,openrouter=sk-b" },
+      store,
+      upstream,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.available).toBe(true);
+    expect(body.balance).toBe(42.5);
+    expect(body.currency).toBe("CNY");
+
+    const unknown = await handle({
+      request: new Request("https://gw.example/api/provider/balance", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ id: "openrouter" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a,openrouter=sk-b" },
+      store,
+      upstream,
+    });
+    const other = (await unknown.json()) as Record<string, any>;
+    expect(other.balance).toBeNull();
+    expect(other.why).toContain("no balance read");
+  });
+});
