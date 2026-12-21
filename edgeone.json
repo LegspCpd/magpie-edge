@@ -3,11 +3,8 @@
   "installCommand": "npm ci --no-audit --no-fund || npm install --no-audit --no-fund",
   "buildCommand": "npm run build",
   "outputFolder": "edge/dist/public",
-  "nodeVersion": "20.19.0",
   "cloudFunctions": {
-    "nodejs": {
-      "maxDuration": 120
-    }
+    "maxDuration": 120
   },
   "headers": [
     {

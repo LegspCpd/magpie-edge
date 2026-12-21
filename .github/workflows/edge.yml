@@ -114,8 +114,10 @@ jobs:
             const c = JSON.parse(fs.readFileSync("edgeone.json", "utf8"));
             const fail = (m) => { console.error(m); process.exit(1); };
             if (!c.buildCommand) fail("edgeone.json: no buildCommand");
+            if (c.nodeVersion) fail("edgeone.json: nodeVersion pins a version the platform may not have preinstalled; the project setting decides");
+            if (c.cloudFunctions?.nodejs) fail("edgeone.json: cloudFunctions.nodejs is deprecated; use cloudFunctions.maxDuration");
             if (!c.outputFolder) fail("edgeone.json: no outputFolder");
-            const max = c.cloudFunctions?.nodejs?.maxDuration;
+            const max = c.cloudFunctions?.maxDuration;
             if (!(max >= 10 && max <= 120)) fail("edgeone.json: maxDuration must be 10-120 (got " + max + ")");
             console.log("edgeone.json ok: maxDuration=" + max);
           '

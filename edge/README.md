@@ -148,7 +148,7 @@ repository, then fill in
 | Install command | `npm ci --no-audit --no-fund \|\| npm install --no-audit --no-fund` |
 | Build command | `npm run build` |
 | Output directory | `edge/dist/public` |
-| Node version | `20.19.0` (what `edgeone.json` says) |
+| Node version | leave it to the project (the platform has preinstalled versions; pinning one it does not have fails the build) |
 | Environment variables | `MAGPIE_KEYS`, and whatever else from the table above |
 
 Nothing is built here or on GitHub Actions before the platform sees it: the
