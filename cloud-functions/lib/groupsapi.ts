@@ -14,6 +14,8 @@ import type { Group, Provider, RoutingMode, Store } from "./types.js";
 export interface GroupPool {
   groups: Group[];
   providers: Provider[];
+  /** The groups the store holds: the only ones a write may change. */
+  storedGroups?: Group[];
 }
 
 /** One group as the page draws it. */
@@ -85,7 +87,9 @@ export async function groupAction(action: string, req: Request, store: Store, po
   if (!body.ok) return json({ error: body.message }, body.status);
   const input = body.value as Record<string, unknown>;
   const id = typeof input.id === "string" ? input.id : "";
-  const groups = [...pool.groups];
+  // A write changes the store's groups; the environment's are the operator's
+  // variables and are only ever removed by a tombstone.
+  const groups = [...(pool.storedGroups ?? [])];
 
   switch (action) {
     case "save": {
@@ -106,9 +110,13 @@ export async function groupAction(action: string, req: Request, store: Store, po
     }
     case "delete": {
       const next = groups.filter((group) => group.id !== id);
-      if (next.length === groups.length) return json({ error: `no group ${id}` }, 404);
+      const known = pool.groups.some((group) => group.id === id);
+      if (!known) return json({ error: `no group ${id}` }, 404);
       await store.put("groups.json", next);
-      return json(groupsJSON({ groups: next, providers: pool.providers }));
+      // A group MAGPIE_GROUPS names comes back on the next load unless the
+      // store remembers that it was removed.
+      await rememberDeleted(store, id);
+      return json(groupsJSON({ groups: pool.groups.filter((group) => group.id !== id), providers: pool.providers }));
     }
     case "pick": {
       const group = groups.find((entry) => entry.id === id);
@@ -189,6 +197,12 @@ export async function groupAction(action: string, req: Request, store: Store, po
     default:
       return json({ error: `${action}: ${MACHINE_ONLY}` }, 501);
   }
+}
+
+async function rememberDeleted(store: Store, id: string): Promise<void> {
+  const raw = await store.get("groups.deleted.json").catch(() => undefined);
+  const ids = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : [];
+  if (!ids.includes(id)) await store.put("groups.deleted.json", [...ids, id]);
 }
 
 function membersOf(value: unknown): string[] {

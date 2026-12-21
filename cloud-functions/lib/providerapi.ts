@@ -16,7 +16,10 @@ import type { Caller } from "./keys.ts";
 import type { Env, Provider } from "./types.ts";
 
 export interface ProviderPool {
+  /** Every provider the gateway serves. */
   providers: Provider[];
+  /** The providers the store holds: the only ones a write may change. */
+  storedProviders?: Provider[];
 }
 
 const TEST_TIMEOUT_MS = 15_000;
@@ -50,6 +53,20 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
   const id = typeof input.id === "string" ? input.id : typeof input.preset === "string" ? input.preset : "";
   if (!id) return json({ error: "a provider needs an id or a preset" }, 400);
 
+  const storedList = pool.storedProviders ?? [];
+  const inStore = storedList.some((provider) => provider.id === id);
+  const elsewhere = pool.providers.some((provider) => provider.id === id) && !inStore;
+  if (elsewhere) {
+    // An environment provider, or an imported account: its key is not this
+    // route's to copy into the store, and a copy would outlive the variable
+    // or the account it came from.
+    return json(
+      {
+        error: `provider ${id} comes from ${pool.providers.find((provider) => provider.id === id)?.key === undefined ? "an imported account" : "MAGPIE_PROVIDERS"}: change it there rather than saving a copy here`,
+      },
+      409,
+    );
+  }
   const existing = pool.providers.find((provider) => provider.id === id);
   const preset = presetByID(typeof input.preset === "string" ? input.preset : id);
   const shaped: Provider = existing ?? (preset ? providerFromPreset(preset, "", undefined) : undefined) ?? {
@@ -87,9 +104,14 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
     enabled: input.enabled !== false,
   };
 
-  const others = pool.providers.filter((provider) => provider.id !== id);
+  // Only the store's own list is written: an environment provider or an
+  // imported account stays where it came from, and the store's entry of the
+  // same id overrides it.
+  const stored = pool.storedProviders ?? [];
+  const others = stored.filter((provider) => provider.id !== id);
   const saved = [...others, next];
   await env.store.put("providers.json", saved);
+  await forget(env, id, true);
   // The page assigns the answer to its list and draws it, so a write answers
   // with the list itself (`providers.providers` in app.js).
   return json({ providers: saved.map((provider) => providerCard(provider, isAdmin)) });
@@ -98,9 +120,13 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
 async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean): Promise<Response> {
   if (!isAdmin) return json({ error: "only an admin token may delete providers" }, 403);
   if (!id) return json({ error: "no provider named" }, 400);
-  const next = pool.providers.filter((provider) => provider.id !== id);
+  const stored = pool.storedProviders ?? [];
+  const next = stored.filter((provider) => provider.id !== id);
   await env.store.put("providers.json", next);
-  return json({ providers: next.map((provider) => providerCard(provider, isAdmin)) });
+  // An environment or account provider comes back on the next load unless the
+  // store remembers that it was removed.
+  await forget(env, id, false);
+  return json({ providers: pool.providers.filter((provider) => provider.id !== id).map((provider) => providerCard(provider, isAdmin)) });
 }
 
 /**
@@ -245,7 +271,7 @@ export async function move(env: Env, pool: ProviderPool, input: Record<string, u
   if (from < 0) return json({ error: `no provider ${id}` }, 404);
   const [moved] = providers.splice(from, 1);
   providers.splice(Number.isFinite(to) ? Math.max(0, Math.min(providers.length, Math.floor(to))) : providers.length, 0, moved);
-  await env.store.put("providers.json", providers);
+  await saveOrder(env, providers.map((provider) => provider.id));
   return json({ providers: providers.map((provider) => providerCard(provider, isAdmin)) });
 }
 
@@ -265,6 +291,23 @@ export async function revealKey(req: Request, env: Env, pool: ProviderPool, isAd
   return json({ key: provider.key ?? "" });
 }
 
+/**
+ * Remembers that a provider was removed (`keep` false) or just saved here
+ * (`keep` true, which clears a removal).
+ */
+async function forget(env: Env, id: string, keep: boolean): Promise<void> {
+  const raw = await env.store.get("providers.deleted.json").catch(() => undefined);
+  const ids = new Set(Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : []);
+  if (keep) ids.delete(id);
+  else ids.add(id);
+  await env.store.put("providers.deleted.json", [...ids]);
+}
+
+/** The order the page dragged to: a list of ids, never a copy of the providers. */
+async function saveOrder(env: Env, order: string[]): Promise<void> {
+  await env.store.put("providers.order.json", order);
+}
+
 /** `POST /api/providers/arrange`: the order the page shows them in. */
 export async function arrange(req: Request, env: Env, pool: ProviderPool, isAdmin: boolean): Promise<Response> {
   if (!isAdmin) return json({ error: "only an admin token may reorder providers" }, 403);
@@ -276,7 +319,7 @@ export async function arrange(req: Request, env: Env, pool: ProviderPool, isAdmi
   const sorted: Provider[] = [];
   for (const id of order) if (typeof id === "string" && byId.has(id)) sorted.push(byId.get(id)!);
   for (const provider of pool.providers) if (!sorted.includes(provider)) sorted.push(provider);
-  await env.store.put("providers.json", sorted);
+  await saveOrder(env, sorted.map((provider) => provider.id));
   return json({ ok: true, order: sorted.map((provider) => provider.id) });
 }
 

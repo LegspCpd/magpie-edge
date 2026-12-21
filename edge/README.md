@@ -91,10 +91,13 @@ With no key configured and no `MAGPIE_ALLOW_ANONYMOUS`, the gateway refuses
 every turn with a 401 that says how to set `MAGPIE_KEYS` — a public endpoint
 must not serve strangers' traffic on the operator's providers' keys.
 
-The same documents can live in Blob as `providers.json`, `groups.json` and
-`keys.json` (what `POST /api/*` writes), and those win over nothing: they are
-merged with the environment, the store's entry replacing an environment one
-with the same id.
+The same documents can live in Blob as `providers.json`, `groups.json`,
+`keys.json` and `prices.json` (what `POST /api/*` writes). The store wins over
+the environment for the same id, and **what the environment holds is not
+written into the store**: a key, provider or group that comes from
+`MAGPIE_KEYS`/`MAGPIE_PROVIDERS`/`MAGPIE_GROUPS` is read-only from the UI (a
+write answers 409 and says to change the variable), and deleting one records a
+removal in the store so it does not come back on the next load.
 
 ## What is ported, and what is not
 

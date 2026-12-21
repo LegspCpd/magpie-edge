@@ -370,3 +370,171 @@ describe("the masking page and a provider's APIs", () => {
     expect(body.answers.every((answer: { ok: boolean }) => answer.ok)).toBe(true);
   });
 });
+
+describe("a key's own admin switch", () => {
+  it("is honoured when no admin token is configured", async () => {
+    const store = new MemoryStore();
+    // A stored key with admin off, in a deployment with no MAGPIE_ADMIN_TOKEN.
+    await store.put("keys.json", [{ id: "k_1", token: "stored-key", enabled: true, admin: false, used: 0 }]);
+    const denied = await handle({
+      request: new Request("https://gw.example/api/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer stored-key" },
+        body: JSON.stringify({ id: "x", key: "y" }),
+      }),
+      env: { MAGPIE_KEYS: "stored-key" },
+      store,
+    });
+    expect(denied.status).toBe(403);
+
+    // The same key with the switch on may write.
+    await store.put("keys.json", [{ id: "k_1", token: "stored-key", enabled: true, admin: true, used: 0 }]);
+    const allowed = await handle({
+      request: new Request("https://gw.example/api/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer stored-key" },
+        body: JSON.stringify({ id: "x", key: "y" }),
+      }),
+      env: { MAGPIE_KEYS: "stored-key" },
+      store,
+    });
+    expect(allowed.status).toBe(200);
+  });
+});
+
+describe("the allow list, and writes that must not live in memory", () => {
+  it("lets an allowed word through masking, and previews it that way", async () => {
+    const store = new MemoryStore();
+    await store.put("settings.json", { maskSecrets: true, redactAllow: ["example.com"] });
+
+    const preview = await handle({
+      request: new Request("https://gw.example/api/masking/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ text: "mail a@example.com and b@other.org" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    const body = (await preview.json()) as Record<string, any>;
+    // The allowed address stays; the other is masked.
+    expect(body.text).toContain("a@example.com");
+    expect(body.text).not.toContain("b@other.org");
+
+    // And the request path does the same: both addresses are masked or not
+    // according to the list, not only the preview.
+    let sent = "";
+    const upstream = (async (_input: string | URL | Request, init?: RequestInit) => {
+      sent = new TextDecoder().decode(init?.body as Uint8Array);
+      return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    await handle({
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "mail a@example.com and b@other.org" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store,
+      upstream,
+    });
+    expect(sent).toContain("a@example.com");
+    expect(sent).not.toContain("b@other.org");
+  });
+
+  it("refuses an allow write with no field it knows, and clears only on an empty list", async () => {
+    const store = new MemoryStore();
+    await store.put("settings.json", { redactAllow: ["example.com"] });
+    const junk = await handle({
+      request: new Request("https://gw.example/api/masking/allow", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ allow_list: ["x"] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(junk.status).toBe(400);
+    const settings = (await store.get("settings.json")) as Record<string, any>;
+    expect(settings.redactAllow).toEqual(["example.com"]);
+
+    const cleared = await handle({
+      request: new Request("https://gw.example/api/masking/allow", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ allow: [] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(((await cleared.json()) as Record<string, any>).allow).toEqual([]);
+  });
+
+  it("refuses the new writes when the store keeps nothing", async () => {
+    const store = new MemoryStore();
+    (store as { persistent?: boolean }).persistent = false;
+    for (const [path, body] of [
+      ["/api/masking/allow", { allow: ["x"] }],
+      ["/api/plugins/builtin", { id: "redact", on: false }],
+      ["/api/caller-keys/add-key", { name: "x" }],
+      ["/api/model-price", { model: "m", price: { input: 1, output: 1 } }],
+    ] as const) {
+      const res = await handle({
+        request: new Request(`https://gw.example${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+          body: JSON.stringify(body),
+        }),
+        env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+        store,
+      });
+      expect(res.status, path).toBe(503);
+    }
+  });
+});
+
+describe("a provider the environment or an account holds", () => {
+  it("is not copied into the store by a save, a move or a delete", async () => {
+    const env = { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-env,moonshot=sk-env-2" };
+    const store = new MemoryStore();
+    const doIt = (path: string, body: unknown) =>
+      handle({
+        request: new Request(`https://gw.example${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+          body: JSON.stringify(body),
+        }),
+        env,
+        store,
+      });
+
+    expect((await doIt("/api/providers/arrange", { order: ["moonshot", "deepseek"] })).status).toBe(200);
+    expect((await doIt("/api/provider/move", { id: "moonshot", to: 0 })).status).toBe(200);
+    // Saving a provider the environment holds writes no copy of its key.
+    expect((await doIt("/api/provider/save", { id: "deepseek", name: "DeepSeek" })).status).toBe(409);
+
+    // Nothing of the environment's was written: no key of it lives in the store.
+    const saved = ((await store.get("providers.json")) ?? []) as Record<string, any>[];
+    expect(saved.every((provider) => provider.key !== "sk-env" && provider.key !== "sk-env-2")).toBe(true);
+
+    // A delete of an environment provider stays deleted.
+    expect((await doIt("/api/provider/delete", { action: "delete", id: "moonshot" })).status).toBe(200);
+    const listed = await handle({
+      request: new Request("https://gw.example/api/providers", { headers: { authorization: `Bearer ${KEY}` } }),
+      env,
+      store,
+    });
+    const ids = ((await listed.json()) as Record<string, any>).providers.map((provider: { id: string }) => provider.id);
+    expect(ids).not.toContain("moonshot");
+    expect(ids).toContain("deepseek");
+
+    // A provider the store holds is saved there, as before.
+    const mine = await doIt("/api/provider/save", { id: "openrouter", key: "sk-or", models: [{ id: "openai/gpt-5.2" }] });
+    expect(mine.status).toBe(200);
+    const savedMine = ((await store.get("providers.json")) ?? []) as Record<string, any>[];
+    expect(savedMine.some((provider) => provider.id === "openrouter")).toBe(true);
+  });
+});

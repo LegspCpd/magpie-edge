@@ -157,3 +157,54 @@ describe("the Usage page's ledger reads", () => {
     expect(sessions.status).toBe(501);
   });
 });
+
+describe("a group and a price the environment holds", () => {
+  it("keeps a deleted environment group deleted", async () => {
+    const store = new MemoryStore();
+    const before = await handle({
+      request: new Request("https://gw.example/api/groups", { headers: { authorization: `Bearer ${ADMIN}` } }),
+      env: { MAGPIE_KEYS: CLIENT, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-a", MAGPIE_GROUPS: "envgroup=deepseek/deepseek-v4-pro" },
+      store,
+    });
+    expect(((await before.json()) as Record<string, any>).groups.map((group: { id: string }) => group.id)).toContain("envgroup");
+
+    const removed = await handle({
+      request: new Request("https://gw.example/api/groups/delete", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ADMIN}`, "content-type": "application/json" },
+        body: JSON.stringify({ id: "envgroup" }),
+      }),
+      env: { MAGPIE_KEYS: CLIENT, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-a", MAGPIE_GROUPS: "envgroup=deepseek/deepseek-v4-pro" },
+      store,
+    });
+    expect(removed.status).toBe(200);
+
+    // The environment still names it; the store remembers the deletion.
+    const after = await handle({
+      request: new Request("https://gw.example/api/groups", { headers: { authorization: `Bearer ${ADMIN}` } }),
+      env: { MAGPIE_KEYS: CLIENT, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-a", MAGPIE_GROUPS: "envgroup=deepseek/deepseek-v4-pro" },
+      store,
+    });
+    const body = (await after.json()) as Record<string, any>;
+    expect(body.groups.map((group: { id: string }) => group.id)).not.toContain("envgroup");
+  });
+
+  it("keeps the operator's price out of reach of a plain key, and inside the heatmap", async () => {
+    const store = new MemoryStore();
+    const denied = await post("/api/model-price", { model: "deepseek/deepseek-v4-pro", price: { input: 100, output: 0 } }, store, CLIENT);
+    expect(denied.status).toBe(403);
+
+    const set = await post("/api/model-price", { model: "deepseek/deepseek-v4-pro", price: { input: 100, output: 0 } }, store);
+    expect(set.status).toBe(200);
+
+    const negative = await post("/api/model-price", { model: "deepseek/deepseek-v4-pro", price: { input: -1, output: 0 } }, store);
+    expect(negative.status).toBe(400);
+
+    // The heatmap prices the day at the operator's rate, not the table's.
+    await store.put("usage/index.json", ["a"]);
+    await store.put("usage/row/a.json", { at: Date.UTC(2026, 11, 20, 10), provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 1_000_000, outTokens: 0 });
+    const heat = await call("/api/usage/heatmap", {}, store, CLIENT);
+    const body = (await heat.json()) as Record<string, any>;
+    expect(body.days[0].cost).toBeCloseTo(100, 5);
+  });
+});

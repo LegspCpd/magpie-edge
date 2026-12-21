@@ -18,7 +18,17 @@ import type { Env, GatewayKey, Group, Provider, RoutingMode } from "./types.js";
 export interface Catalog {
   providers: Provider[];
   groups: Group[];
+  /** Every key the gateway accepts: the environment's and the store's. */
   keys: GatewayKey[];
+  /**
+   * The keys and groups the store holds. A write changes these alone: what
+   * comes from MAGPIE_KEYS or MAGPIE_GROUPS is the operator's environment, and
+   * copying it into the store would keep it alive after the variable is removed.
+   */
+  storedKeys?: GatewayKey[];
+  storedGroups?: Group[];
+  /** The providers the store holds: the only ones a write may change. */
+  storedProviders?: Provider[];
   /**
    * A document could not be read: what is here is the environment's, which is
    * not the whole configuration. A write while this is set would drop the
@@ -45,13 +55,51 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
   // is a provider of its own: above the environment, below the store, so a
   // provider the user saved from the UI keeps winning over its account.
   const accounts = await listAccounts(env.store);
-  const providers = mergeProviders(
+  const removed = await env.store.get("providers.deleted.json").catch(() => undefined);
+  const gone = new Set(Array.isArray(removed) ? removed.filter((id): id is string => typeof id === "string") : []);
+  const fromStore = providersFromStore(doc(storedProviders));
+  const merged = mergeProviders(
     mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersOfAccounts(accounts)),
-    providersFromStore(doc(storedProviders)),
+    fromStore,
+  ).filter((provider) => !gone.has(provider.id));
+  // The page's order is a list of ids, not a copy of the providers: a copy
+  // would freeze the environment's and the accounts' keys into the store.
+  const order = await env.store.get("providers.order.json").catch(() => undefined);
+  const providers = orderProviders(merged, order);
+  // A group the operator deleted is gone even when MAGPIE_GROUPS still names
+  // it: the tombstone is the store's, and the environment cannot undo it.
+  const removedGroups = await env.store.get("groups.deleted.json").catch(() => undefined);
+  const tombstones = new Set(Array.isArray(removedGroups) ? removedGroups.filter((id): id is string => typeof id === "string") : []);
+  const groups = mergeGroups(groupsFromEnv(env.vars["MAGPIE_GROUPS"]), groupsFromStore(doc(storedGroups))).filter(
+    (group) => !tombstones.has(group.id),
   );
-  const groups = mergeGroups(groupsFromEnv(env.vars["MAGPIE_GROUPS"]), groupsFromStore(doc(storedGroups)));
-  const keys = mergeKeys(keysFromEnv(env.vars["MAGPIE_KEYS"]), storedKeys(doc(storedKeysDoc)));
-  return { providers, groups, keys, unknown };
+  const fromStoreKeys = storedKeys(doc(storedKeysDoc));
+  const keys = mergeKeys(keysFromEnv(env.vars["MAGPIE_KEYS"]), fromStoreKeys);
+  return {
+    providers,
+    groups,
+    keys,
+    storedKeys: fromStoreKeys,
+    storedGroups: groupsFromStore(doc(storedGroups)),
+    storedProviders: fromStore,
+    unknown,
+  };
+}
+
+function orderProviders(providers: Provider[], order: unknown): Provider[] {
+  if (!Array.isArray(order)) return providers;
+  const ids = order.filter((id): id is string => typeof id === "string");
+  const byID = new Map(providers.map((provider) => [provider.id, provider]));
+  const out: Provider[] = [];
+  for (const id of ids) {
+    const provider = byID.get(id);
+    if (provider) {
+      out.push(provider);
+      byID.delete(id);
+    }
+  }
+  for (const provider of providers) if (byID.has(provider.id)) out.push(provider);
+  return out;
 }
 
 function mergeProviders(base: Provider[], over: Provider[]): Provider[] {

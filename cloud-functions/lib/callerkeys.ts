@@ -9,10 +9,23 @@
  * drawing a switch that would do nothing.
  */
 import { json, readJson } from "./http.js";
+import { keyID } from "./keys.js";
 import type { Env, GatewayKey } from "./types.js";
 
 export interface KeysPool {
+  /** Every key the gateway accepts. */
   keys: GatewayKey[];
+  /** The keys the store holds: the only ones a write may change. */
+  storedKeys?: GatewayKey[];
+}
+
+function stored(pool: KeysPool): GatewayKey[] {
+  return [...(pool.storedKeys ?? [])];
+}
+
+/** The refusal for a key that comes from MAGPIE_KEYS: the environment owns it. */
+function envOwned(id: string): Response {
+  return json({ error: `key ${id} comes from MAGPIE_KEYS: change or remove it there, in the project's environment variables` }, 409);
 }
 
 const NOT_SERVED =
@@ -78,15 +91,16 @@ export async function keyAction(
   if (!body.ok) return json({ error: body.message }, body.status);
   const input = body.value as Record<string, unknown>;
   const id = typeof input.id === "string" ? input.id : "";
-  const keys = [...pool.keys];
+  let keys = stored(pool);
+  const isEnvOnly = (wanted: string): boolean => !keys.some((key) => key.id === wanted) && pool.keys.some((key) => key.id === wanted);
 
   switch (action) {
     case "add-key": {
       const name = typeof input.name === "string" ? input.name.trim() : "";
       const secret = typeof input.secret === "string" && input.secret.length > 0 ? input.secret : `magpie-${randomToken()}`;
-      if (keys.some((key) => key.token === secret)) return json({ error: "a key with that secret is already there" }, 400);
+      if (pool.keys.some((key) => key.token === secret)) return json({ error: "a key with that secret is already there" }, 400);
       const key: GatewayKey = {
-        id: secret.slice(0, 12),
+        id: keyID(secret),
         token: secret,
         name,
         enabled: true,
@@ -97,71 +111,80 @@ export async function keyAction(
       keys.push(key);
       await env.store.put("keys.json", keys);
       // The secret is shown once, by copy-key; the list carries the id.
-      return json({ ...keysJSON(keys), created: { id: key.id, secret: key.token } });
+      return json({ ...keysJSON(withEnvironment(keys, pool)), created: { id: key.id, secret: key.token } });
     }
     case "copy-key": {
-      const key = keys.find((entry) => entry.id === id);
+      const key = pool.keys.find((entry) => entry.id === id);
       if (!key) return json({ error: `no key ${id}` }, 404);
       return json({ secret: key.token });
     }
     case "rename-key": {
+      if (isEnvOnly(id)) return envOwned(id);
       const key = keys.find((entry) => entry.id === id);
       if (!key) return json({ error: `no key ${id}` }, 404);
       key.name = typeof input.name === "string" ? input.name.trim() : key.name;
       await env.store.put("keys.json", keys);
-      return json(keysJSON(keys));
+      return json(keysJSON(withEnvironment(keys, pool)));
     }
     case "limit-key": {
+      if (isEnvOnly(id)) return envOwned(id);
       const key = keys.find((entry) => entry.id === id);
       if (!key) return json({ error: `no key ${id}` }, 404);
       const limit = Number(input.limit ?? 0);
       key.maxRequests = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined;
       await env.store.put("keys.json", keys);
-      return json(keysJSON(keys));
+      return json(keysJSON(withEnvironment(keys, pool)));
     }
     case "reset-limit-key": {
+      if (isEnvOnly(id)) return envOwned(id);
       const key = keys.find((entry) => entry.id === id);
       if (!key) return json({ error: `no key ${id}` }, 404);
       key.used = 0;
       await env.store.put("keys.json", keys);
-      return json(keysJSON(keys));
+      return json(keysJSON(withEnvironment(keys, pool)));
     }
     case "models-key": {
+      if (isEnvOnly(id)) return envOwned(id);
       const key = keys.find((entry) => entry.id === id);
       if (!key) return json({ error: `no key ${id}` }, 404);
       key.models = Array.isArray(input.models) ? input.models.filter((m): m is string => typeof m === "string") : [];
       await env.store.put("keys.json", keys);
-      return json(keysJSON(keys));
+      return json(keysJSON(withEnvironment(keys, pool)));
     }
     case "admin-key": {
+      if (isEnvOnly(id)) return envOwned(id);
       const key = keys.find((entry) => entry.id === id);
       if (!key) return json({ error: `no key ${id}` }, 404);
       key.admin = input.admin === true;
       await env.store.put("keys.json", keys);
-      return json(keysJSON(keys));
+      return json(keysJSON(withEnvironment(keys, pool)));
     }
     case "move-key": {
       // The page moves a key up or down the list; the order is the array's.
+      if (isEnvOnly(id)) return envOwned(id);
       const from = keys.findIndex((entry) => entry.id === id);
       const to = Number(input.to);
       if (from < 0 || !Number.isFinite(to)) return json(keysJSON(keys));
       const [moved] = keys.splice(from, 1);
       keys.splice(Math.max(0, Math.min(keys.length, Math.floor(to))), 0, moved);
       await env.store.put("keys.json", keys);
-      return json(keysJSON(keys));
+      return json(keysJSON(withEnvironment(keys, pool)));
     }
     case "off-key": {
+      if (isEnvOnly(id)) return envOwned(id);
       const key = keys.find((entry) => entry.id === id);
       if (!key) return json({ error: `no key ${id}` }, 404);
       key.enabled = input.off !== true;
       await env.store.put("keys.json", keys);
-      return json(keysJSON(keys));
+      return json(keysJSON(withEnvironment(keys, pool)));
     }
     case "delete-key": {
+      if (isEnvOnly(id)) return envOwned(id);
       const next = keys.filter((entry) => entry.id !== id);
       if (next.length === keys.length) return json({ error: `no key ${id}` }, 404);
       await env.store.put("keys.json", next);
-      return json(keysJSON(next));
+      // The list the page takes is the whole one, environment keys included.
+      return json(keysJSON([...next, ...pool.keys.filter((key) => !next.some((stored) => stored.id === key.id) && key.id !== id)]));
     }
     default:
       return json({ error: `${action}: ${NOT_SERVED}` }, 501);
@@ -183,6 +206,11 @@ export async function keyModelsRoute(pool: { keys: GatewayKey[] }, providers: { 
     groups: groups.map((group) => ({ id: `group/${group.id}`, name: group.id })),
     providers: providers.map((provider) => provider.id),
   });
+}
+
+/** The stored keys, then the environment's that the store does not hold. */
+function withEnvironment(keys: GatewayKey[], pool: KeysPool): GatewayKey[] {
+  return [...keys, ...pool.keys.filter((key) => !keys.some((entry) => entry.id === key.id))];
 }
 
 function randomToken(): string {

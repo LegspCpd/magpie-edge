@@ -14,7 +14,7 @@ export interface Ledger {
   recent(limit: number): Promise<UsageRecord[]>;
 }
 
-export async function heatmapRoute(ledger: Ledger, url: URL): Promise<Response> {
+export async function heatmapRoute(ledger: Ledger, url: URL, own: Record<string, { input: number; output: number; cacheRead?: number }> = {}): Promise<Response> {
   const rows = await ledger.recent(2000);
   const days = new Map<string, { date: string; calls: number; tokens: number; cost: number }>();
   for (const row of rows) {
@@ -22,7 +22,8 @@ export async function heatmapRoute(ledger: Ledger, url: URL): Promise<Response> 
     const day = days.get(date) ?? { date, calls: 0, tokens: 0, cost: 0 };
     day.calls += 1;
     day.tokens += (row.inTokens ?? 0) + (row.outTokens ?? 0);
-    day.cost += costOf(priceOf({ provider: { id: row.provider } as never, model: row.model }), {
+    const rate = own[row.model] ?? own[`${row.provider}/${row.model}`];
+    day.cost += costOf(rate ?? priceOf({ provider: { id: row.provider } as never, model: row.model }), {
       input: row.inTokens,
       output: row.outTokens,
       cacheRead: row.cacheReadTokens,
@@ -37,10 +38,11 @@ export async function heatmapRoute(ledger: Ledger, url: URL): Promise<Response> 
 }
 
 /** `model-price?model=` and `POST model-price`: what a model costs, and the operator's own rate. */
-export async function modelPriceRoute(env: Env, req: Request, url: URL): Promise<Response> {
+export async function modelPriceRoute(env: Env, req: Request, url: URL, isAdmin = false): Promise<Response> {
   const stored = ((await env.store.get("prices.json").catch(() => undefined)) as Record<string, { input: number; output: number; cacheRead?: number }> | undefined) ?? {};
 
   if (req.method === "POST") {
+    if (!isAdmin) return json({ error: "only an admin token may set a price" }, 403);
     const body = await readJson(req);
     if (!body.ok) return json({ error: body.message }, body.status);
     const input = body.value as { model?: unknown; like?: unknown; price?: Record<string, unknown> };
@@ -53,10 +55,13 @@ export async function modelPriceRoute(env: Env, req: Request, url: URL): Promise
       return json({ model, price: null });
     }
     const rate = {
-      input: Number(price["input"] ?? 0) || 0,
-      output: Number(price["output"] ?? 0) || 0,
-      cacheRead: Number(price["cacheRead"] ?? 0) || 0,
+      input: rateOf(price["input"]),
+      output: rateOf(price["output"]),
+      cacheRead: rateOf(price["cacheRead"]),
     };
+    if (rate.input < 0 || rate.output < 0 || rate.cacheRead < 0) {
+      return json({ error: "a rate cannot be negative" }, 400);
+    }
     stored[model] = rate;
     await env.store.put("prices.json", stored);
     return json({ model, price: rate });
@@ -74,6 +79,12 @@ export async function modelPriceRoute(env: Env, req: Request, url: URL): Promise
     // The table this comes from, said so the page can show where it was read.
     source: "built-in",
   });
+}
+
+/** A rate from the body: a finite, non-negative number, 0 when it is not a number. */
+function rateOf(value: unknown): number {
+  const rate = Number(value);
+  return Number.isFinite(rate) ? rate : 0;
 }
 
 /** The Usage page's switches: cleared history, an empty deleted list, the order, the caps. */

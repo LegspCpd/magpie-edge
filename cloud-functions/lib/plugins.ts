@@ -36,6 +36,8 @@ export interface Plugin {
 
 export interface PluginContext {
   masks: Map<string, string>;
+  /** Words the operator lets through unmasked (`settings.redactAllow`). */
+  allow?: string[];
 }
 
 /**
@@ -54,27 +56,27 @@ export const BUILTINS: readonly Plugin[] = [
           for (const part of message.parts) {
             switch (part.type) {
               case "text":
-                part.text = maskText(part.text, ctx.masks);
+                part.text = maskText(part.text, ctx.masks, ctx.allow);
                 break;
               case "reasoning":
-                part.text = maskText(part.text, ctx.masks);
+                part.text = maskText(part.text, ctx.masks, ctx.allow);
                 break;
               case "tool_result":
                 // A file a tool read is where a secret usually comes from: the
                 // result carries it, not the user's own turn.
                 for (const inner of part.parts) {
-                  if (inner.type === "text") inner.text = maskText(inner.text, ctx.masks);
+                  if (inner.type === "text") inner.text = maskText(inner.text, ctx.masks, ctx.allow);
                 }
                 break;
               case "tool_call":
-                part.arguments = maskText(part.arguments, ctx.masks);
+                part.arguments = maskText(part.arguments, ctx.masks, ctx.allow);
                 break;
               case "image":
                 break;
             }
           }
         }
-        ir.system = ir.system.map((block) => maskText(block, ctx.masks));
+        ir.system = ir.system.map((block) => maskText(block, ctx.masks, ctx.allow));
         return ir;
       },
       afterReply(text, ctx) {
@@ -199,6 +201,11 @@ export function pluginState(plugins: readonly Plugin[], settings: Settings): Rec
   return out;
 }
 
+export function allowWords(settings: Settings): string[] {
+  const allow = settings["redactAllow"];
+  return Array.isArray(allow) ? allow.filter((word): word is string => typeof word === "string") : [];
+}
+
 export function activeHooks(plugins: readonly Plugin[], settings: Settings): PluginHooks[] {
   return plugins.filter((plugin) => plugin.hooks && !plugin.unavailable && plugin.enabledBy(settings)).map((plugin) => plugin.hooks!);
 }
@@ -230,11 +237,16 @@ const SECRET_PATTERNS: readonly RegExp[] = [
  * Replaces what looks like a secret with a placeholder the vendor will not
  * read as one, remembering it so the reply can be put back. The same value
  * twice is the same placeholder, so a conversation stays readable.
+ *
+ * `allow` is the operator's list of words to leave alone: a match that is one
+ * of them, or sits inside one (`example.com` in an allowed `api.example.com`),
+ * goes through as it is — the allow list is what the masking page sets.
  */
-export function maskText(text: string, masks: Map<string, string>): string {
+export function maskText(text: string, masks: Map<string, string>, allow: readonly string[] = []): string {
   let out = text;
   for (const pattern of SECRET_PATTERNS) {
     out = out.replace(pattern, (match) => {
+      if (allowed(match, allow)) return match;
       for (const [placeholder, value] of masks) if (value === match) return placeholder;
       const placeholder = `«magpie:${masks.size + 1}»`;
       masks.set(placeholder, match);
@@ -242,6 +254,16 @@ export function maskText(text: string, masks: Map<string, string>): string {
     });
   }
   return out;
+}
+
+function allowed(match: string, allow: readonly string[]): boolean {
+  if (allow.length === 0) return false;
+  const lower = match.toLowerCase();
+  return allow.some((word) => {
+    const wanted = word.trim().toLowerCase();
+    if (wanted.length === 0) return false;
+    return lower === wanted || lower.includes(wanted);
+  });
 }
 
 export function restoreText(text: string, masks: Map<string, string>): string {

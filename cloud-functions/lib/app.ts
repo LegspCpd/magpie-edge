@@ -30,7 +30,19 @@ import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
 const VERSION = "0.1.0-edge";
 
 /** Paths that write the deployment's documents: they need a store that keeps them. */
-const WRITE_PATHS = ["/api/provider", "/api/providers", "/api/groups", "/api/keys", "/api/settings", "/api/accounts"];
+const WRITE_PATHS = [
+  "/api/provider",
+  "/api/providers",
+  "/api/groups",
+  "/api/keys",
+  "/api/caller-keys",
+  "/api/settings",
+  "/api/accounts",
+  "/api/model-price",
+  "/api/usage",
+  "/api/masking",
+  "/api/plugins/builtin",
+];
 
 export interface AppContext {
   request: Request;
@@ -270,10 +282,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // The Usage page: its heatmap, a model's price, and the switches that make
   // sense over a ledger in Blob.
   if (req.method === "GET" && (path === "/api/usage/heatmap" || path === "/api/usage/heatmap/")) {
-    return heatmapRoute({ recent: (limit) => recentRows(env, limit) }, url);
+    const own = ((await env.store.get("prices.json").catch(() => undefined)) as Record<string, { input: number; output: number; cacheRead?: number }> | undefined) ?? {};
+    return heatmapRoute({ recent: (limit) => recentRows(env, limit) }, url, own);
   }
   if (path === "/api/model-price") {
-    return modelPriceRoute(env, req, url);
+    return modelPriceRoute(env, req, url, isAdmin(env, caller));
   }
   const usageActionPath = /^\/api\/usage\/([a-z/-]+)$/.exec(path);
   if (req.method === "POST" && usageActionPath) {
@@ -480,6 +493,9 @@ function isAdmin(env: Env, caller: Caller): boolean {
   const admin = env.vars["MAGPIE_ADMIN_TOKEN"];
   if (caller.admin) return true;
   if (admin) return caller.token === admin;
+  // Only an admin flag the store holds can say otherwise: the operator
+  // switched this key's admin off on the Gateway page.
+  if (caller.key?.admin === false) return false;
   return !caller.anonymous;
 }
 

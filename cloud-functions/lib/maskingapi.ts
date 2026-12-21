@@ -7,7 +7,7 @@
  * here from the same patterns, so a preview shows what a request would carry.
  */
 import { json, readJson } from "./http.js";
-import { maskText } from "./plugins.js";
+import { allowWords, maskText } from "./plugins.js";
 import { loadSettings } from "./ui.js";
 import { saveSettings } from "./settings.js";
 import type { Env } from "./types.js";
@@ -43,7 +43,7 @@ export async function maskingRoute(action: string, req: Request, env: Env, isAdm
       if (!body.ok) return json({ error: body.message }, body.status);
       const text = String((body.value as Record<string, unknown>).text ?? "");
       const masks = new Map<string, string>();
-      const masked = maskText(text, masks);
+      const masked = maskText(text, masks, allowWords(settings));
       return json({
         text: masked,
         // The values are never returned: a preview shows where a mask lands,
@@ -66,13 +66,20 @@ async function writeAllow(req: Request, env: Env, allow: string[]): Promise<Resp
   const body = await readJson(req);
   if (!body.ok) return json({ error: body.message }, body.status);
   const input = body.value as { allow?: unknown; words?: unknown; text?: unknown; remove?: unknown };
+  const given = input.allow ?? input.words ?? input.text ?? input.remove;
+  if (given === undefined) {
+    // A body with no field this route knows must not read as "clear it".
+    return json({ error: "send { allow: [words] }, or { remove: [words] }" }, 400);
+  }
   let next = [...allow];
   const add = wordsOf(input.allow ?? input.words ?? input.text);
   if (add.length > 0) next = [...new Set([...next, ...add])];
   if (Array.isArray(input.remove)) {
     const drop = new Set(wordsOf(input.remove));
     next = next.filter((word) => !drop.has(word));
-  } else if (add.length === 0) {
+  } else if (input.allow !== undefined && add.length === 0) {
+    // An explicit empty `allow` is the page clearing the list; anything else
+    // that carried no words changes nothing.
     next = [];
   }
   next.sort();

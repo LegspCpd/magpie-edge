@@ -29,6 +29,27 @@ export interface KeyCheck {
 
 const PLAIN_TOKEN = "magpie";
 
+/**
+ * A key's id: a hash of its token.
+ *
+ * The page draws an id per key and the API takes one back, so it has to be
+ * stable and it must not be the secret: a token shorter than twelve characters
+ * used to have its whole self shown as the id of the key.
+ */
+export function keyID(token: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < token.length; i += 1) {
+    hash ^= token.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  let hash2 = 0x84222325;
+  for (let i = token.length - 1; i >= 0; i -= 1) {
+    hash2 ^= token.charCodeAt(i);
+    hash2 = Math.imul(hash2, 0x01000193) >>> 0;
+  }
+  return `k_${hash.toString(16).padStart(8, "0")}${hash2.toString(16).padStart(8, "0")}`;
+}
+
 export function tokenOf(req: Request): string {
   const auth = req.headers.get("authorization") ?? "";
   const bearer = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim();
@@ -70,7 +91,7 @@ export function keysFromEnv(raw: string | undefined): GatewayKey[] {
     const [token, name, agent] = entry.split(":").map((part) => part.trim());
     if (!token) continue;
     keys.push({
-      id: name || token.slice(0, 12),
+      id: keyID(token),
       token,
       name,
       agent,
@@ -88,7 +109,7 @@ export function storedKeys(value: unknown): GatewayKey[] {
     const key = raw as Partial<GatewayKey>;
     if (typeof key.token !== "string" || key.token.length === 0) continue;
     keys.push({
-      id: key.id ?? key.token.slice(0, 12),
+      id: key.id ?? keyID(key.token),
       token: key.token,
       name: key.name,
       agent: key.agent,
