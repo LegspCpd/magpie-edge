@@ -34,7 +34,8 @@ computer itself (a terminal, a tray, a native binary); the page says so.
 | Search (a provider that cannot search, answered by a search API) | **Here** — `lib/searchapi.ts` (Tavily, Brave, Exa, Jina, SearXNG) and a `web_search` tool on the MCP server |
 | A community page plugin: its HTML in a sandboxed frame, its tab in the sidebar, the reads it declared | **Here** — `lib/pluginhost.ts`, `lib/pagebridge.ts`, served from the package through a mirror |
 | A community tool plugin: its tools in the MCP server every agent shares (`tools-calc`'s calculate, convert_units and date_math) | **Here** — `lib/calctool.ts` |
-| The middleware plugins that are policy (a system prompt, a model map, parameter overrides, a word guard) | **Here** — `lib/middlewareplugins.ts`, from `settings.middleware` |
+| Every middleware plugin that is policy rather than a service: a system prompt, a model map, parameter overrides, a word guard, think tags, history trimming, fovea, Codex history and image history, tool choice, service tier, the Antigravity cloak, the privacy gate, the company guard, output strategies, empty replies, tool-arg repair, tool summaries, reserve and AgentCompass routing, notify, mail watch, session titles | **Here** — `lib/middlewareplugins.ts`, `lib/middlewarepack.ts`, from `settings.middleware` |
+| The memory gateways (Hindsight, PowerContext, Nowledge Mem, Aelios, respire-memory) | **Here** — recall before a turn and capture after it, against the service the operator names |
 | Discover: the community marketplace, its registry refreshed every six hours | **Here** — `lib/marketplace.ts` (a snapshot in `lib/registry.json` when no mirror answers), with the 12 subscription plugins served natively marked installed |
 | One MCP server replacing the Library's several | **Here**, for what the deployment offers (`lib/mcphub.ts`); the Library's own servers are **Sync** |
 

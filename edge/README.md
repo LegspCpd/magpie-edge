@@ -278,9 +278,31 @@ process, and they run here from `settings.middleware`:
 | Think Tags | `{"thinkTags": {"mode": "strip" \| "to_content"}}` — a reply's leading thinking block taken out, or a Chat reply's reasoning put into its text |
 
 They run before the model is resolved (a model map picks the model) and their
-changes are written into the request the vendor gets. The other middleware
-plugins (Hindsight, PowerContext, Nowledge Mem, Aelios, respire-memory) need a
-service of their own and say so rather than pretending.
+changes are written into the request the vendor gets. The rest of the registry's middleware runs from the same block
+(`lib/middlewarepack.ts`):
+
+| Plugin | Setting |
+| --- | --- |
+| Required Array | `{"requiredArray": true}` |
+| History Trim | `{"historyTrim": {"maxToolLength": 4000}}` |
+| Fovea | `{"fovea": {"window": 6}}` |
+| Codex History | `{"codexHistory": {}}` |
+| Codex Image History | `{"codexImageHistory": {"mode": "reference"}}` |
+| Tool Choice | `{"toolChoice": {"instruction": "Call read_file first."}}` |
+| Service Tier | `{"serviceTier": {"tier": "fast", "models": ["deepseek/*"]}}` |
+| Antigravity Cloak | `{"antigravityCloak": {"words": ["claude code"]}}` |
+| Privacy Gate | `{"privacyGate": {"allowImages": false}}` |
+| Company Guard | `{"companyGuard": {"names": ["Acme Rocketry"]}}` |
+| Output Strategy | `{"outputStrategy": {"styles": ["concise", "bullets"]}}` |
+| Empty Reply | `{"emptyReply": true}` |
+| Fix Tool Args | `{"fixToolArgs": true}` |
+| Tool Summary | `{"toolSummary": {"instruction": "reading a file"}}` |
+| Reserve | `{"reserve": {"mode": "subscription"}}` |
+| AgentCompass | `{"agentCompass": {"profile": "cheap"}}` |
+| Notify | `{"notify": {"url": "https://…", "on": ["done", "fail"], "minSeconds": 30}}` |
+| Mail Watch | `{"mailWatch": {"api": "https://…", "to": "ops@…", "hourlyCap": 12}}` |
+| Hindsight, PowerContext, Nowledge Mem, Aelios, respire-memory | `{"memory": {"url": "https://your-service", "token": "…", "capture": false}}` — the service is the operator's, recall and capture are this deployment's |
+| Session Title | `{"sessionTitle": {"template": "{date} · {verb} {topic}"}}` |
 
 ## The marketplace's plugins
 

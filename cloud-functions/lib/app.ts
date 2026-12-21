@@ -21,6 +21,7 @@ import { groupAction, groupsListRoute } from "./groupsapi.js";
 import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "./usageapi.js";
 import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
+import { PACK_PACKAGES } from "./middlewarepack.js";
 import { hostedPackages, pageArrangeRoute, pageFramedRoute, pageOptionsRoute, pageReadRoute, pluginPagesRoute, serveHostedFile } from "./pluginhost.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
@@ -353,6 +354,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       "@magpie-community/middleware-param-override",
       "@magpie-community/middleware-word-guard",
       "@magpie-community/middleware-think-tags",
+      // `lib/middlewarepack.ts`: the ones that thin a history, guard it,
+      // narrow tools, order the candidates, notify or recall.
+      ...Object.keys(PACK_PACKAGES),
       // The calculator is the MCP server's own tools.
       "@magpie-community/tools-calc",
     ]);
@@ -680,7 +684,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // The sessions this gateway served itself: rebuilt from the ledger, never
   // from an agent's files.
   if (req.method === "GET" && (path === "/api/sessions" || path === "/api/sessions/one")) {
-    return conversationsRoute(url, (limit) => recentRows(env, limit));
+    return conversationsRoute(url, (limit) => recentRows(env, limit), sessionTitleTemplate(await loadSettings(env)));
   }
 
   // The masking page: its allow list and a preview of what a request carries.
@@ -871,6 +875,13 @@ export function needsLogin(path: string): boolean {
   // sandboxed frame has an origin of its own and sends no cookie, and nothing
   // in them is the operator's.
   return false;
+}
+
+/** `middleware-session-title`'s template, when the operator set one. */
+function sessionTitleTemplate(settings: Awaited<ReturnType<typeof loadSettings>>): string {
+  const middleware = (settings["middleware"] ?? {}) as Record<string, unknown>;
+  const rule = (middleware["sessionTitle"] ?? {}) as Record<string, unknown>;
+  return typeof rule["template"] === "string" ? rule["template"] : "";
 }
 
 function adminTokenMatches(req: Request, env: Env): boolean {

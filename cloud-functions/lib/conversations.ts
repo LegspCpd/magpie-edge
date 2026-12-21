@@ -39,6 +39,8 @@ export interface Conversation {
   outTokens: number;
   lastModel: string;
   lastStatus: number;
+  /** `middleware-session-title`: the name the operator's template gives it. */
+  title: string;
 }
 
 /** The session id a request carries, from its headers or its metadata. */
@@ -78,10 +80,23 @@ export function turnOf(row: UsageRecord): Turn {
   };
 }
 
-export function conversationOf(id: string, turns: Turn[]): Conversation {
+/**
+ * A session's name: the operator's template when `middleware-session-title`
+ * sets one, else the agent and the model it last used.
+ */
+export function titleOf(conversation: { agent: string; lastModel: string; updatedAt: number; lastStatus: number }, template?: string): string {
+  const verb = conversation.lastStatus >= 400 ? "failed" : "worked";
+  const topic = conversation.lastModel || "a model";
+  const fallback = `${conversation.agent || "an agent"} · ${topic}`;
+  if (!template) return fallback;
+  const date = new Date(conversation.updatedAt).toISOString().slice(0, 10);
+  return template.replace(/\{date\}/g, date).replace(/\{verb\}/g, verb).replace(/\{topic\}/g, topic).replace(/\{agent\}/g, conversation.agent || "an agent");
+}
+
+export function conversationOf(id: string, turns: Turn[], template?: string): Conversation {
   const first = turns[0];
   const last = turns[turns.length - 1];
-  return {
+  const core: Conversation = {
     id,
     agent: last?.agent ?? "",
     startedAt: first?.at ?? 0,
@@ -91,7 +106,9 @@ export function conversationOf(id: string, turns: Turn[]): Conversation {
     outTokens: turns.reduce((sum, turn) => sum + turn.outTokens, 0),
     lastModel: last ? `${last.provider}/${last.model}` : "",
     lastStatus: last?.status ?? 0,
+    title: "",
   };
+  return { ...core, title: titleOf(core, template) };
 }
 
 /**
@@ -101,7 +118,7 @@ export function conversationOf(id: string, turns: Turn[]): Conversation {
  * page that grouped a second document would lose a turn whenever two requests
  * for one session finished together.
  */
-export async function listConversations(recent: (limit: number) => Promise<UsageRecord[]>): Promise<Conversation[]> {
+export async function listConversations(recent: (limit: number) => Promise<UsageRecord[]>, template?: string): Promise<Conversation[]> {
   const rows = (await recent(2000)).filter((row) => typeof row.session === "string" && row.session !== "");
   const bySession = new Map<string, Turn[]>();
   for (const row of rows) {
@@ -113,14 +130,14 @@ export async function listConversations(recent: (limit: number) => Promise<Usage
   const out: Conversation[] = [];
   for (const [id, turns] of bySession) {
     turns.sort((a, b) => a.at - b.at);
-    out.push(conversationOf(id, turns.slice(-SESSION_CAP)));
+    out.push(conversationOf(id, turns.slice(-SESSION_CAP), template));
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export async function conversationsRoute(url: URL, recent: (limit: number) => Promise<UsageRecord[]>): Promise<Response> {
+export async function conversationsRoute(url: URL, recent: (limit: number) => Promise<UsageRecord[]>, template = ""): Promise<Response> {
   const one = url.searchParams.get("key") ?? url.searchParams.get("id") ?? "";
-  const sessions = await listConversations(recent);
+  const sessions = await listConversations(recent, template);
   if (one) {
     const found = sessions.find((session) => session.id === one);
     if (!found) return json({ error: `no session ${one}`, calls: [] }, 404);

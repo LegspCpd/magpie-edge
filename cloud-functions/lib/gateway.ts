@@ -29,6 +29,21 @@ import { exportSpan, exporterOf } from "./otlp.js";
 import { refreshAccounts } from "./vendors/accounts.js";
 import { BUILTINS, activeHooks, allowWords, ruleWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
 import { applyMiddleware, maskReply, middlewareOf, thinkingIntoText, thinkingStripper, thinkTagsMode } from "./middlewareplugins.js";
+import {
+  applyPackReply,
+  applyPackRequest,
+  captureMemory,
+  companyGuardMasks,
+  isEmptyReply,
+  notifyTurn,
+  orderTargets,
+  packStream,
+  packOf,
+  recallMemory,
+  serviceTierOf,
+  type PackConfig,
+} from "./middlewarepack.js";
+import { restoreText } from "./plugins.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
 export interface Catalog {
@@ -124,6 +139,43 @@ export async function handleCompletion(
     replyHooks = [];
   }
 
+  // The rest of the marketplace's middleware: the ones that thin a history,
+  // guard it, narrow tools, cloak a system prompt or swap company names.
+  const pack: PackConfig = settings ? packOf(settings) : {};
+  if (settings) {
+    try {
+      const staged = applyPackRequest(pack, ir, caller.agent);
+      if (staged.refused) return errorResponse(from, 403, staged.refused, "invalid_request_error");
+      if (staged.changed) {
+        ir = staged.ir;
+        rewritten = true;
+      }
+      // The stages that rewrite a reply need the reply read, not relayed.
+      if (pack.fixToolArgs || pack.toolSummary || pack.emptyReply) rewritten = true;
+      const guard = pack.companyGuard;
+      if (guard && Array.isArray(guard.names) && guard.names.length > 0) {
+        const guarded = companyGuardMasks(ir, guard.names);
+        ir = guarded.ir;
+        rewritten = true;
+        for (const [alias, name] of guarded.aliases) pluginContext.masks.set(alias, name);
+        const aliases = guarded.aliases;
+        replyHooks = [...replyHooks, { afterReply: (text: string) => restoreText(text, aliases) }];
+      }
+    } catch {
+      // A pack that cannot be applied leaves the request as the client sent it.
+    }
+  }
+  // A memory service the operator runs is asked once per turn, before the
+  // model sees the turn.
+  if (settings && pack.memory && pack.memory.url) {
+    const recalled = await recallMemory(env, pack, lastUserText(ir));
+    if (recalled) {
+      ir = { ...ir, system: [...ir.system, `Recalled context:
+${recalled}`] };
+      rewritten = true;
+    }
+  }
+
   const thinkInto = settings ? thinkTagsMode(middlewareOf(settings)) === "to_content" : false;
   // Its reply is rewritten too, so the client's bytes are not what goes back.
   if (thinkInto) rewritten = true;
@@ -154,7 +206,13 @@ export async function handleCompletion(
   // while the pin holds: the vendor's cache and the continuity are worth more
   // than a fresh pick.
   const pin = pinsKept(env.store) ? await loadPin(env, session, started) : undefined;
-  const targets = pinFirst(order(resolved.targets, mode, rests, { cursor }), pin);
+  // A reserve routing or AgentCompass profile reorders the candidates it was
+  // given; a pin still wins.
+  const ordered = orderTargets(pack, resolved.targets, (target) => ({
+    subscription: target.provider.id.startsWith("sub-") || target.provider.base && /subscription/i.test(target.provider.name ?? ""),
+    price: (target.provider.models.find((model) => model.id === target.model)?.price?.input ?? 0) as number,
+  }));
+  const targets = pinFirst(order(ordered, mode, rests, { cursor }), pin);
 
   let lastFailure: { status: number; message: string; kind: FailureKind } | undefined;
   let attemptNo = 0;
@@ -172,7 +230,7 @@ export async function handleCompletion(
       attemptNo += 1;
       const attemptStart = env.now();
       const upstreamProtocol = protocolFor(target);
-      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session, rewritten, thinkInto);
+      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session, rewritten, thinkInto, pack);
 
     if (outcome.ok) {
       // The model that answered this turn answers the next one, while the
@@ -205,6 +263,19 @@ export async function handleCompletion(
   }
 
   await record(env, caller, undefined, lastFailure?.status ?? 502, started, attempts, undefined, session);
+  if (reportsTurn(pack)) {
+    afterTurn(
+      env,
+      notifyTurn(env, pack, {
+        ok: false,
+      millis: env.now() - started,
+      agent: caller.agent,
+      model: ir.model,
+      provider: attempts[attempts.length - 1]?.provider ?? "",
+        reason: lastFailure?.message ?? "every candidate refused the request",
+      }),
+    );
+  }
   return errorResponse(from, lastFailure?.status ?? 502, lastFailure?.message || "every candidate refused the request", "upstream_error");
 }
 
@@ -230,7 +301,11 @@ async function attemptOnce(
   session: string,
   rewritten = false,
   thinkInto = false,
+  pack: PackConfig = {},
 ): Promise<Outcome> {
+  // `middleware-service-tier`: what this vendor is asked for, when the request
+  // is one it applies to.
+  const tier = serviceTierOf(pack, asked, target.provider.id);
   const base = upstreamURL(target, to);
   if (!base) return { ok: false, status: 502, message: `provider ${target.provider.id} has no base URL for ${to}`, kind: "bad_request" };
   const url = ir.stream ? streamingURL(base, to) : base;
@@ -238,9 +313,11 @@ async function attemptOnce(
   // A rewritten body goes through the representation. Two things force that:
   // the client's protocol differs from the vendor's, or a plugin (masking,
   // say) changed the request — sending the client's own bytes would undo it.
-  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten;
+  // `middleware-service-tier`: the field this vendor's request carries.
+  const withTier: IrRequest = tier ? { ...ir, raw: { ...(ir.raw ?? {}), service_tier: tier } } : ir;
+  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten || tier !== "";
   const payload = mustTranslate
-    ? new TextEncoder().encode(JSON.stringify(build(from, to, ir, target.model)))
+    ? new TextEncoder().encode(JSON.stringify(build(from, to, withTier, target.model)))
     : renameModel(rawBody, asked, target.model);
   const headers = upstreamHeaders(clientReq, target, to, ir.stream, key?.key);
 
@@ -279,6 +356,16 @@ async function attemptOnce(
     const parsed = parseResponse(mustTranslate ? to : from, json);
     const usage = parsed.usage;
     if (!mustTranslate) {
+      // The reply is relayed as the vendor sent it, and the turn is still
+      // reported: a push or a mail does not need the reply read.
+      if (reportsTurn(pack)) {
+        afterTurn(
+          env,
+          notifyTurn(env, pack, { ok: true, millis: env.now() - started, agent: caller.agent, model: ir.model, provider: target.provider.id, text: parsed.text }).then(() =>
+            captureMemory(env, pack, { agent: caller.agent, model: ir.model, user: lastUserText(ir), reply: parsed.text }),
+          ),
+        );
+      }
       return {
         ok: true,
         status: 200,
@@ -295,7 +382,20 @@ async function attemptOnce(
     const whole = thinkInto && parsed.reasoning
       ? { ...parsed, text: thinkingIntoText(parsed.text, parsed.reasoning) }
       : parsed;
-    const clientBody = responseFor(from, restore(whole, replyHooks, pluginContext), ir.model);
+    const staged = applyPackReply(pack, whole);
+    // `middleware-empty-reply`: a turn with reasoning but no text is not done;
+    // it is reported as cut short so the client asks again.
+    const emptied = isEmptyReply(pack, staged);
+    const restored = restore(staged, replyHooks, pluginContext);
+    const clientBody = responseFor(from, emptied ? { ...restored, finish: "length" as const } : restored, ir.model);
+    if (reportsTurn(pack)) {
+      afterTurn(
+        env,
+        notifyTurn(env, pack, { ok: !emptied, millis: env.now() - started, agent: caller.agent, model: ir.model, provider: target.provider.id, reason: emptied ? "the reply had no text" : undefined, text: staged.text }).then(() =>
+          captureMemory(env, pack, { agent: caller.agent, model: ir.model, user: lastUserText(ir), reply: staged.text }),
+        ),
+      );
+    }
     return {
       ok: true,
       status: 200,
@@ -335,7 +435,7 @@ async function attemptOnce(
   }
 
   let usage: IrUsage = {};
-  const translated = restoreEvents(readStream(to, sseEvents(res.body), target.model), replyHooks, pluginContext, (event) => {
+  const translated = restoreEvents(packStream(readStream(to, sseEvents(res.body), target.model), pack), replyHooks, pluginContext, (event) => {
     if (event.type === "usage") usage = addUsage(usage, event.usage);
   });
   const out = writeStream(from, translated, ir.model, `${target.provider.id}-${Date.now().toString(36)}`);
@@ -389,6 +489,33 @@ export function renameModel(raw: Uint8Array, asked: string, native: string): Uin
 }
 
 /** `wordGuard` put back as a reply hook, for the plugin that masks rather than refuses. */
+/** Whether a push, a mail or a memory is configured at all: nothing is left running otherwise. */
+function reportsTurn(pack: PackConfig): boolean {
+  return Boolean(pack.notify?.url || pack.mailWatch?.api || (pack.memory?.url && pack.memory.capture === true));
+}
+
+/**
+ * What a turn leaves to run after its reply: a push, a mail, a memory
+ * recorded. The platform's `waitUntil` holds it open; without one (a test, a
+ * local run) it is still run.
+ */
+function afterTurn(env: Env, work: Promise<void>): void {
+  const settled = work.catch(() => undefined);
+  if (env.waitUntil) env.waitUntil(settled);
+  else void settled;
+}
+
+/** The text of the request's last user message: what a memory service is asked about. */
+function lastUserText(ir: IrRequest): string {
+  for (let at = ir.messages.length - 1; at >= 0; at -= 1) {
+    const message = ir.messages[at];
+    if (message?.role !== "user") continue;
+    const text = message.parts.map((part) => (part.type === "text" ? part.text : "")).join(" ").trim();
+    if (text) return text;
+  }
+  return ir.messages.map((message) => message.parts.map((part) => (part.type === "text" ? part.text : "")).join(" ")).join("\n").slice(0, 4000);
+}
+
 function wordingHooks(settings: Parameters<typeof middlewareOf>[0]): PluginHooks[] {
   const config = middlewareOf(settings);
   const hooks: PluginHooks[] = [];
