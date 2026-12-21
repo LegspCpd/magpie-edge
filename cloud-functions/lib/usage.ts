@@ -71,8 +71,9 @@ export async function recentRows(env: Env, limit = 200): Promise<UsageRecord[]> 
     .reverse();
 
   const takeKeys = async (keys: string[]): Promise<void> => {
-    // Only the rows this read still needs, newest first within the day.
-    const needed = keys.slice(0, wanted - out.length).reverse();
+    // Only the rows this read still needs: the newest of them, since the keys
+    // sort oldest first.
+    const needed = keys.slice(-(wanted - out.length)).reverse();
     const rows = await Promise.allSettled(needed.map((key) => env.store.get(key)));
     for (const result of rows) {
       if (result.status !== "fulfilled") continue;

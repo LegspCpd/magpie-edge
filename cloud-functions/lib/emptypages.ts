@@ -30,7 +30,7 @@ export const EMPTY_READS: Readonly<Record<string, unknown>> = {
   "library/mcp": { servers: [] },
   "library/skills": { skills: [] },
   artifacts: { artifacts: [], rows: [] },
-  memory: { items: [], rows: [] },
+
   davsync: { state: "off", last: null, files: 0 },
   "usage/deleted": { rows: [] },
   "window/main": { visible: false },
@@ -43,7 +43,7 @@ const WRITE_REASONS: Readonly<Record<string, string>> = {
   library: "writing instructions, MCP servers and skills into an agent's files",
   sessions: "reading or moving an agent's session files",
   artifacts: "opening an artifact's files",
-  memory: "the memory store on a machine",
+
   davsync: "syncing a machine's files to a cloud folder",
   window: "the app's window",
   masking: "the masking models",

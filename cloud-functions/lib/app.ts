@@ -24,6 +24,7 @@ import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
 import { conversationsRoute } from "./conversations.js";
+import { memoryMCP, memoryRoute } from "./memoryapi.js";
 import { accountModels, arrange, balance, keysAction, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -395,6 +396,14 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "POST" && path === "/api/keys") return writeKey(req, env, catalog, caller);
   const deleteProvider = /^\/api\/providers\/([^/]+)$/.exec(path);
   if (req.method === "DELETE" && deleteProvider) return deleteProviderRoute(env, catalog, caller, decodeURIComponent(deleteProvider[1]));
+
+  // Memory: the notes an agent keeps, over MCP and for the page.
+  if (path === "/mcp/memory") {
+    return memoryMCP(env, req, isAdmin(env, caller));
+  }
+  if (path === "/api/memory" || path.startsWith("/api/memory/")) {
+    return memoryRoute(env, req, url, isAdmin(env, caller));
+  }
 
   // The sessions this gateway served itself: rebuilt from the ledger, never
   // from an agent's files.

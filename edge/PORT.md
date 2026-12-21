@@ -38,7 +38,7 @@ Measured by `git ls-files '*.go' | xargs wc -l`, newest first.
 | `settings` | 10,546 | The settings document | **ported** in `lib/settings.ts`, `settingsapi.ts` |
 | `netproxy` | 10,340 | Proxies, tunnels, HTTP/1.1 choices | **partly**: a provider's proxy can be set in its config; tunnel modes are **n/a** |
 | `access` | 8,724 | Gateway keys and their limits | **ported** in `lib/keys.ts`, `callerkeys.ts` |
-| `memory` | 8,341 | The memory MCP server and its digest | **pending** (Blob-backed) |
+| `memory` | 8,341 | The memory MCP server and its digest | **ported** in `lib/memoryapi.ts`: `/mcp/memory` (tools `memory_add`, `memory_search`) and the Memory page's reads over Blob. The digest written into an agent's instructions stays the machine's |
 | `artifact` | 8,190 | Pages agents publish for the user | **pending** (the pages themselves are static, so a Blob-backed host fits) |
 | `backup` | 7,400 | Sealed backup files | **pending**: export/import over Blob holds no secrets |
 | `codexcat` | 5,462 | Codex's own file formats | **n/a (machine)** |
@@ -63,10 +63,8 @@ count and how much of the UI's own `api()` surface is answered.
 
 ## What is left, in the order worth doing
 
-1. `memory` — Blob-backed, the MCP server on `/mcp/memory` (the page's reads
-   exist already).
-2. `budget` — a key's spend cap, from the ledger's prices.
-3. `otlp` — traces to a collector, from the ledger's rows.
-4. `artifact` — a page host over static files and Blob.
-5. The gateway's remaining routes: the Ollama API (a small shim), `/v1/magpie/*`
+1. `budget` — a key's spend cap, from the ledger's prices.
+2. `otlp` — traces to a collector, from the ledger's rows.
+3. `artifact` — a page host over static files and Blob.
+4. The gateway's remaining routes: the Ollama API (a small shim), `/v1/magpie/*`
    reads, the MCP hub.
