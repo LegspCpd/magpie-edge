@@ -201,6 +201,24 @@ export async function test(env: Env, pool: ProviderPool, id: string): Promise<Re
 
   const started = Date.now();
   const controller = AbortSignal.timeout(TEST_TIMEOUT_MS);
+  // A relay that only answers streams has no list to read: it is tested with
+  // the streamed turn it really serves (upstream #11023).
+  if (provider.streamOnly === true && protocol === "chat") {
+    try {
+      const answer = await env.upstream(`${base}/chat/completions`, {
+        method: "POST",
+        headers: { ...Object.fromEntries(authHeaders(provider, protocol)), "content-type": "application/json", accept: "text/event-stream" },
+        body: JSON.stringify({ model: provider.models[0]?.id ?? "", messages: [{ role: "user", content: "hi" }], max_tokens: 1, stream: true }),
+        signal: controller,
+      });
+      const millis = Date.now() - started;
+      const type = answer.headers.get("content-type") ?? "";
+      if (!answer.ok) return json({ ok: false, status: answer.status, millis, message: `${answer.status} from ${id}` }, 200);
+      return json({ ok: type.includes("event-stream"), status: answer.status, millis, models: provider.models.length, message: type.includes("event-stream") ? "streamed" : `answered ${type}` }, 200);
+    } catch (e) {
+      return json({ ok: false, status: 0, millis: Date.now() - started, message: (e as Error).message }, 200);
+    }
+  }
   try {
     const res = await env.upstream(`${base}/models`, { headers: authHeaders(provider, protocol), signal: controller });
     const millis = Date.now() - started;

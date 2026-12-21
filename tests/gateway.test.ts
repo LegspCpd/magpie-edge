@@ -417,3 +417,31 @@ describe("what the upstream's own issues found", () => {
     expect(sent.length).toBe(2);
   });
 });
+
+describe("testing a relay that only streams", () => {
+  it("asks it for a streamed turn rather than a model list", async () => {
+    const store = new MemoryStore();
+    await store.put("providers.json", [
+      { id: "only-stream", name: "Only Stream", base: { chat: "https://relay.example/v1" }, api: "chat", key: "k", models: [{ id: "m1" }], enabled: true, streamOnly: true },
+    ]);
+    let asked = "";
+    const answer = await handle({
+      now: () => Date.UTC(2026, 11, 21, 12),
+      request: new Request("https://gw.example/api/provider/test", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ id: "only-stream" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a", MAGPIE_ADMIN_TOKEN: KEY },
+      store,
+      upstream: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        asked = `${String(input)} ${(init?.body as string | undefined) ?? ""}`;
+        return new Response("data: {}\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
+      }) as unknown as typeof fetch,
+    });
+    const body = (await answer.json()) as { ok?: boolean; message?: string };
+    expect(body.ok).toBe(true);
+    expect(asked).toContain("/chat/completions");
+    expect(asked).toContain('"stream":true');
+  });
+});
