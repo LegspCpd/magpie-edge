@@ -20,7 +20,7 @@ import { protocolFor, resolveModel, targetRef, type Target } from "./model.js";
 import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
 import { newRecordId, recordUsage } from "./usage.js";
 import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKey, Protocol } from "./types.js";
-import { keyAllows } from "./keys.js";
+import { keyAllows, keyID } from "./keys.js";
 import { loadSettings } from "./ui.js";
 import { refreshAccounts } from "./vendors/accounts.js";
 import { BUILTINS, activeHooks, allowWords, ruleWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
@@ -120,10 +120,15 @@ export async function handleCompletion(
   for (const target of targets) {
     // A provider with several keys is asked on each in turn: one that answers
     // 401 or 429 rests that key alone, and the next request starts on another.
-    for (const key of keysOf(target.provider)) {
+    // A resting key is tried after the free ones — and still tried when it is
+    // the only one left: a rest is an ordering signal, not a refusal to ever
+    // ask the vendor again (the vendor itself is the better judge).
+    const allKeys = keysOf(target.provider);
+    const freeKeys = allKeys.filter((key) => !isResting(rests, target.provider.id, key));
+    const attemptKeys = freeKeys.length > 0 ? freeKeys : allKeys;
+    for (const key of attemptKeys) {
       attemptNo += 1;
       const attemptStart = env.now();
-      if (isResting(rests, target.provider.id, key)) continue;
       const upstreamProtocol = protocolFor(target);
       const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key);
 
@@ -438,7 +443,9 @@ async function record(
 /** The keys a provider may be asked on: its list, or the one it was saved with. */
 export function keysOf(provider: Provider): ProviderKey[] {
   if (provider.keys && provider.keys.length > 0) return provider.keys;
-  return provider.key ? [{ id: provider.key.slice(0, 4), key: provider.key }] : [{ id: "nokey", key: "" }];
+  // The id never carries key material: the same hash the rest bookkeeping and
+  // the ledger use.
+  return provider.key ? [{ id: keyID(provider.key), key: provider.key }] : [{ id: "nokey", key: "" }];
 }
 
 /** Whether this key answered too recently to be asked again. */

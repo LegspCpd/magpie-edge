@@ -178,3 +178,34 @@ describe("answers and failures", () => {
     expect(body.error.message).toContain("MAGPIE_KEYS");
   });
 });
+
+describe("a rested candidate", () => {
+  it("is still tried when it is the only one left", async () => {
+    const store = new MemoryStore();
+    await store.put("routing/rests.json", { deepseek: { key: "deepseek", until: Date.now() + 60_000, kind: "quota", why: "out of quota" } });
+    let calls = 0;
+    const upstream = (async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "recovered" }, finish_reason: "stop" }], usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const res = await handle({
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store,
+      upstream,
+    });
+
+    // The vendor is the better judge: the rest orders candidates, it does not
+    // refuse to ask the only one there is.
+    expect(res.status).toBe(200);
+    expect(calls).toBe(1);
+  });
+});
