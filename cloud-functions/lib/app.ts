@@ -23,6 +23,7 @@ import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { idOf, pluginProviderListRoute, pluginProviderRoute } from "./pluginproviders.js";
 import { conversationOf, turnOf } from "./conversations.js";
+import { savedRoute } from "./savings.js";
 import type { UsageRecord } from "./types.js";
 import { markResponse } from "./icons.js";
 import { presetByID } from "./presets.js";
@@ -756,6 +757,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     );
     if (!done.ok) return json({ error: done.error ?? "that credential was not taken" }, done.status ?? 400);
     return json({ state: "done", agent: vendor.id, user: done.account?.label ?? vendor.name, token: true });
+  }
+
+  // What routing saved, as the sidebar card and the groups panel ask for it.
+  if (req.method === "GET" && path === "/api/groups/saved") {
+    return savedRoute(env, url.searchParams.get("period") ?? "30d");
   }
 
   // The Sessions page: the conversations this gateway served, grouped by the

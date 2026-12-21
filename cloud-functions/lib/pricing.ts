@@ -51,6 +51,13 @@ export function priceOf(target: Priced): Price {
   return { input: 0, output: 0 };
 }
 
+/** The dearest rate this table knows: what a call would have cost on the priciest model anywhere. */
+export function priciestKnown(): Price {
+  let best: Price = { input: 0, output: 0 };
+  for (const entry of TABLE) if (entry.price.input + entry.price.output > best.input + best.output) best = entry.price;
+  return best;
+}
+
 /** What a call cost, in USD, from what the vendor counted. */
 export function costOf(price: Price, usage: { input?: number; output?: number; cacheRead?: number }): number {
   const million = 1_000_000;
