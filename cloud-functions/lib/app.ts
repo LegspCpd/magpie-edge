@@ -115,7 +115,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     // A browser asks for it before anything else; it is not the operator's.
     return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
   }
-  if (req.method === "GET" && path === "/api/version") {
+  if (req.method === "GET" && path === "/api/build") {
     // Which build answers: the capabilities below are the ones added since the
     // first deployment, so a stale page (or a stale build) says so at once.
     return json({
