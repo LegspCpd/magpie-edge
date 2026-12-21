@@ -96,7 +96,7 @@ async function download(url) {
   try {
     const answer = await fetch(mirrorOf(url), {
       headers: { "user-agent": "Mozilla/5.0 (compatible; magpie-edge icons)", accept: "image/*" },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(4_000),
     });
     if (!answer.ok) return undefined;
     const type = answer.headers.get("content-type") ?? "";
@@ -106,6 +106,20 @@ async function download(url) {
   } catch {
     return undefined;
   }
+}
+
+/** The site a vendor's own name suggests, asked for its icon. */
+async function fromWebsite(id) {
+  const base = String(id)
+    .replace(/-(cn|global|app|pass|plan|code|free|team|enterprise|tui|cli|auth|cookie|account|studio|web|decision|workers-ai|api|portal|bench|design|desktop|mac)$/g, "")
+    .replace(/^(google|gcp|sap|huawei|tencent|baidu|aliyun|alibaba)-/, "");
+  if (base.length < 2) return undefined;
+  const hosts = [`${base}.com`, `www.${base}.com`, `${base}.ai`, `${base}.io`, `${base}.dev`, `${base}.app`, `${base}.cn`];
+  for (const host of hosts.slice(0, 4)) {
+    const got = await download(`https://${host}/favicon.ico`);
+    if (got) return got;
+  }
+  return undefined;
 }
 
 const wanted = new Map();
@@ -138,7 +152,7 @@ for (const [id, iconUrl] of wanted) {
     missing.push(`${id} (${iconUrl ? "registry" : "no icon"})`);
     continue;
   }
-  const got = await download(iconUrl);
+  const got = (await download(iconUrl)) ?? (await fromWebsite(id));
   if (got) {
     writeFileSync(path.join(iconsDir, `${id}-color.${got.ext}`), got.text);
     filled.push(`${id} (${got.ext})`);
