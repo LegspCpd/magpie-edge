@@ -31,7 +31,8 @@ import { mcpHub } from "./mcphub.js";
 import { searchRoute } from "./searchapi.js";
 import { issueKeyRoute, revokeKeyRoute } from "./issuedkeys.js";
 import { statuslineRoute } from "./statusline.js";
-import { loginPage, loginRequired, loginRoute, logoutRoute, sameSecret, sessionOf, sessionRoute } from "./auth.js";
+import { loginRequired, loginRoute, logoutRoute, sameSecret, sessionOf, sessionRoute } from "./auth.js";
+import { loginPage } from "./loginpage.js";
 import { memoryMCP, memoryRoute } from "./memoryapi.js";
 import { agentDeleteRoute, agentSyncRoute, librarySyncRoute, sessionSyncRoute } from "./syncapi.js";
 import { accountModels, arrange, balance, keysAction, listModels, providerAction, revealKey } from "./providerapi.js";
@@ -159,7 +160,8 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // The admin's own account: the page to sign in on, the form it posts, the
   // session it can read, and the way out.
   if (req.method === "GET" && (path === "/login" || path === "/login/")) {
-    return loginPage(env, url.searchParams.get("failed") === "1");
+    // The app's own screen: official stylesheet, the bird, the accent button.
+    return loginPage(req, loginRequired(env), url.searchParams.get("failed") === "1" ? "bad" : url.searchParams.get("wait") === "1" ? "wait" : "");
   }
   if (req.method === "POST" && path === "/login") {
     const answer = await loginRoute(env, req, env.now());

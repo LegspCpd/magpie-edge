@@ -220,35 +220,3 @@ export async function sessionRoute(env: Env, req: Request, now: number): Promise
   const session = await sessionOf(env, req, now);
   return json({ signedIn: session !== undefined, user: session?.user ?? "", expiresAt: session?.expiresAt ?? 0, loginRequired: loginRequired(env) });
 }
-
-/** The page a browser signs in on: one form, no script. */
-export function loginPage(env: Env, failed = false): Response {
-  const account = accountOf(env);
-  const title = account ? "Sign in" : "No account yet";
-  const body = account
-    ? `<form method="post" action="/login">
-      <label>User or email<input name="user" autocomplete="username" autocapitalize="none" required autofocus></label>
-      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-      ${failed ? '<p class="bad">Wrong user or password.</p>' : ""}
-      <button type="submit">Sign in</button>
-    </form>`
-    : `<p>This deployment has no admin account yet. Set <code>MAGPIE_ADMIN_USER</code> and <code>MAGPIE_ADMIN_PASSWORD</code> in the project's environment variables, then reload this page.</p>`;
-  return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title} · magpie</title>
-<style>
-:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 system-ui,-apple-system,sans-serif;background:#f6f6f7;color:#16161a}
-@media (prefers-color-scheme:dark){body{background:#131316;color:#ececf1}}
-main{width:min(360px,90vw);padding:28px;border-radius:14px;background:#fff;box-shadow:0 6px 30px #0001}
-@media (prefers-color-scheme:dark){main{background:#1c1c21;box-shadow:none;border:1px solid #2a2a31}}
-h1{margin:0 0 4px;font-size:19px}p{margin:0 0 18px;color:#6b6b76}
-label{display:block;margin:0 0 12px;font-size:13px;color:#6b6b76}
-input{display:block;width:100%;margin-top:6px;padding:9px 11px;border-radius:9px;border:1px solid #d6d6de;font:inherit;background:transparent;color:inherit}
-button{width:100%;padding:10px;border:0;border-radius:9px;background:#16161a;color:#fff;font:inherit;font-weight:600;cursor:pointer}
-@media (prefers-color-scheme:dark){input{border-color:#33333c}button{background:#ececf1;color:#131316}}
-.bad{color:#c0392b;font-size:13px;margin:0 0 12px}
-code{font-size:12px}
-</style></head><body><main><h1>magpie</h1><p>${account ? "The admin of this deployment." : "Not set up yet."}</p>${body}</main></body></html>`,
-    { status: account ? 200 : 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY" } },
-  );
-}
