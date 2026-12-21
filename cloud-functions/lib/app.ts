@@ -20,7 +20,8 @@ import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
 import { groupAction, groupsListRoute } from "./groupsapi.js";
 import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "./usageapi.js";
 import { settingsAction } from "./settingsapi.js";
-import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.js";
+import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
+import { pageArrangeRoute, pageFramedRoute, pageOptionsRoute, pageReadRoute, pluginPagesRoute, serveHostedFile } from "./pluginhost.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
 import { conversationsRoute } from "./conversations.js";
@@ -247,6 +248,14 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   const pagePath = /^\/a\/([A-Za-z0-9-]+)$/.exec(path);
   if (req.method === "GET" && pagePath) return servePage(env, pagePath[1]);
 
+  // A marketplace page plugin's own files, and the bridge its HTML asks for.
+  // A sandboxed frame has an origin of its own and carries no session, so
+  // these are served as what they are: a published package's static files,
+  // with nothing of the operator's in them.
+  if (req.method === "GET" && path.startsWith("/plugin-hosting/")) {
+    return serveHostedFile(env, path.slice("/plugin-hosting/".length));
+  }
+
   // The Ollama API, for a client that takes a custom endpoint only as one.
   if (req.method === "GET" && path === "/api/version") return ollamaVersion();
   if (req.method === "GET" && path === "/api/tags") return ollamaTags(catalog);
@@ -408,7 +417,25 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return pluginsNpmRoute(url);
   }
   if (req.method === "GET" && path === "/api/plugin-pages") {
-    return pluginPagesRoute();
+    return pluginPagesRoute(env);
+  }
+  if (req.method === "POST" && path === "/api/plugin-pages/read") {
+    return pageReadRoute(env, req);
+  }
+  if (path === "/api/plugin-pages/options") {
+    return pageOptionsRoute(env, req);
+  }
+  if (req.method === "POST" && path === "/api/plugin-pages/arrange") {
+    if (!admin) return json({ error: "only an admin token may rearrange pages" }, 403);
+    return pageArrangeRoute(env, req);
+  }
+  if (req.method === "POST" && path === "/api/plugin-pages/framed") {
+    return pageFramedRoute();
+  }
+  if (req.method === "GET" && path === "/api/plugin-panels") {
+    // A panel is a plugin's own card inside magpie's pages; a hosted page
+    // here draws its own, so there are none.
+    return json([]);
   }
   if (req.method === "GET" && path === "/api/gateway/call") {
     return gatewayCallRoute(env, url, (limit) => recentRows(env, limit));
@@ -835,6 +862,9 @@ export function needsLogin(path: string): boolean {
   if (path === "/mcp" || path.startsWith("/mcp/")) return true;
   if (path.startsWith("/v1/magpie/")) return true;
   if (path === "/boot.js") return true;
+  // A hosted page's files are a published package's own HTML and scripts: a
+  // sandboxed frame has an origin of its own and sends no cookie, and nothing
+  // in them is the operator's.
   return false;
 }
 

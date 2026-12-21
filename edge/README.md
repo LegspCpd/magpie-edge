@@ -243,6 +243,27 @@ one answers 401 or 429, rests *that key* rather than the whole provider — the
 next request starts on another. A credit or quota failure still rests the
 provider, because it is the account's.
 
+## A page plugin, hosted
+
+A package with `magpie.page` in its package.json is a page: an HTML file the
+window draws in a sandboxed frame, a tab in the sidebar's Plugins group, and
+the reads it declares in `magpie.permissions`. This deployment serves what the
+package holds and answers what it declared:
+
+| Route | What it answers |
+| --- | --- |
+| `GET /api/plugin-pages` | every hosted page: `key`, `title`, `titles`, `url`, `spec`, `reads`, `icon` |
+| `GET /plugin-hosting/<package>/<path>` | the package's own file, read through a jsDelivr mirror and kept for six hours; `_magpie/bridge.js` is served from `lib/pagebridge.ts` |
+| `POST /api/plugin-pages/read` | `usage:summary`, `usage:day`, `providers:list` — only the ones the package declared |
+| `GET\|POST /api/plugin-pages/options` | the page's own settings, kept per package over its defaults |
+| `POST /api/plugin-pages/arrange` | the order the reader dragged the tabs into |
+| `POST /api/plugin-pages/framed` | nothing: a hosted page has no local service here |
+
+The frame has an origin of its own (a sandbox), so its files are served
+without the session and read across origins; every read goes back through the
+window, which is the only part holding one. A page whose package is not
+published stays listed in Discover and is not drawn.
+
 ## The marketplace's middleware, ported
 
 Four of the registry's `middleware-*` plugins are policy a gateway can run in
