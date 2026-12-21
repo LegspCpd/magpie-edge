@@ -115,6 +115,31 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     // A browser asks for it before anything else; it is not the operator's.
     return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
   }
+  if (req.method === "GET" && path === "/api/version") {
+    // Which build answers: the capabilities below are the ones added since the
+    // first deployment, so a stale page (or a stale build) says so at once.
+    return json({
+      name: "magpie-edge",
+      version: VERSION,
+      runtime: "edgeone-cloud-functions",
+      capabilities: [
+        "login",
+        "wire-apis",
+        "key-pool",
+        "affinity",
+        "search",
+        "issued-keys",
+        "statusline",
+        "memory-mcp",
+        "library-sync",
+        "artifacts",
+        "otlp",
+        "ollama",
+        "plugins/listings",
+        "ui-compat",
+      ],
+    });
+  }
   if (req.method === "GET" && (path === "/healthz" || path === "/api/hello")) {
     return json({ ok: true, name: "magpie", version: VERSION });
   }

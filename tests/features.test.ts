@@ -248,6 +248,16 @@ describe("what a client asks about its own session", () => {
   });
 });
 
+describe("which build answers", () => {
+  it("says what it can do, so a stale page is told apart from a stale build", async () => {
+    const res = await call("/api/version", {}, new MemoryStore(), KEY);
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.name).toBe("magpie-edge");
+    expect(body.capabilities).toContain("plugins/listings");
+    expect(body.capabilities).toContain("login");
+  });
+});
+
 describe("the page a browser could not read", () => {
   it("answers the shape a page reads instead of a 501", async () => {
     const store = new MemoryStore();
