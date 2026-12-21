@@ -28,15 +28,28 @@ export async function addNote(store: Store, text: string, tags: string[], source
   return note;
 }
 
+/**
+ * The newest `limit` notes.
+ *
+ * A deleted note leaves a tombstone under its key, so the keys are walked
+ * newest first and a tombstone costs a read rather than a slot: the window is
+ * `limit` live notes, not `limit` keys. A listing that fails is an error, never
+ * "nothing remembered".
+ */
 export async function listNotes(store: Store, limit = 200): Promise<Note[]> {
-  const keys = (await store.list(PREFIX).catch(() => [] as string[])).sort().reverse().slice(0, Math.min(limit, CAP));
-  const rows = await Promise.allSettled(keys.map((key) => store.get(key)));
+  const keys = (await store.list(PREFIX)).sort().reverse();
   const out: Note[] = [];
-  for (const row of rows) {
-    if (row.status !== "fulfilled" || !row.value || typeof row.value !== "object") continue;
-    const note = row.value as Note;
-    if (typeof note.text !== "string") continue;
-    out.push(note);
+  for (let at = 0; at < keys.length && out.length < Math.min(limit, CAP); at += 50) {
+    const batch = keys.slice(at, at + 50);
+    const rows = await Promise.all(batch.map((key) => store.get(key)));
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const note = row as Note & { deleted?: boolean };
+      if (note.deleted) continue;
+      if (typeof note.text !== "string") continue;
+      out.push(note);
+      if (out.length >= Math.min(limit, CAP)) break;
+    }
   }
   return out.sort((a, b) => b.at - a.at);
 }
@@ -53,12 +66,29 @@ export async function searchNotes(store: Store, query: string, limit = 20): Prom
 
 export async function deleteNote(store: Store, id: string): Promise<boolean> {
   const key = `${PREFIX}${id}.json`;
-  const existing = await store.get(key).catch(() => undefined);
+  // A read that fails is unknown, not "no such note".
+  const existing = await store.get(key);
   if (!existing) return false;
   // A Blob store has no delete in this build's interface: an emptied note is
   // not a note, and it is skipped by every read.
   await store.put(key, { deleted: true, at: Date.now() });
   return true;
+}
+
+/** The Memory tab's own shape (`docs/subsystems/memory.md`): what it draws. */
+export function memoryPage(notes: Note[]): Record<string, unknown> {
+  return {
+    memories: notes.map((note) => ({ id: note.id, text: note.text, tags: note.tags, at: note.at, source: note.source })),
+    // The page's other panels are a machine's: projects it grouped, the digest
+    // written into agents' instructions, and what it suggests.
+    projects: [],
+    digest: "",
+    digestOmitWhy: "",
+    agents: [],
+    suggestions: [],
+    globalKinds: [],
+    total: notes.length,
+  };
 }
 
 export async function memoryRoute(env: Env, req: Request, url: URL, isAdmin: boolean): Promise<Response> {
@@ -68,17 +98,29 @@ export async function memoryRoute(env: Env, req: Request, url: URL, isAdmin: boo
   const action = last === "memory" ? (url.searchParams.get("action") ?? "") : last;
   if (req.method === "GET") {
     const query = url.searchParams.get("q") ?? "";
-    const notes = query ? await searchNotes(env.store, query) : await listNotes(env.store);
-    return json({ notes, total: notes.length });
+    try {
+      const notes = query ? await searchNotes(env.store, query) : await listNotes(env.store);
+      return json(memoryPage(notes));
+    } catch (e) {
+      // The store could not be read: that is not "nothing remembered".
+      return json({ error: `memory could not be read: ${(e as Error).message}` }, 503);
+    }
+  }
+  if (action === "rank" || action === "digest" || action === "promote" || action === "skill" || action === "decline") {
+    return json({ error: `memory/${action} needs a magpie running on a machine (the digest it writes into agents), so this deployment does not serve it` }, 501);
   }
   if (!isAdmin) return json({ error: "only an admin token may change memory" }, 403);
   const body = await readJson(req);
   if (!body.ok) return json({ error: body.message }, body.status);
   const input = body.value as Record<string, unknown>;
-  if (action === "delete" || typeof input.delete === "string") {
-    const id = typeof input.delete === "string" ? input.delete : String(input.id ?? "");
-    const removed = await deleteNote(env.store, id);
-    return removed ? json({ ok: true }) : json({ error: `no note ${id}` }, 404);
+  if (action === "delete" || action === "remove" || typeof input.delete === "string" || typeof input.remove === "string") {
+    const id = typeof input.delete === "string" ? input.delete : typeof input.remove === "string" ? input.remove : String(input.id ?? "");
+    try {
+      const removed = await deleteNote(env.store, id);
+      return removed ? json({ ok: true }) : json({ error: `no note ${id}` }, 404);
+    } catch (e) {
+      return json({ error: `memory could not be read: ${(e as Error).message}` }, 503);
+    }
   }
   const text = typeof input.text === "string" ? input.text : "";
   if (!text.trim()) return json({ error: "a note needs text" }, 400);
@@ -121,8 +163,14 @@ export async function memoryMCP(env: Env, req: Request, isAdmin: boolean): Promi
       const name = String(params["name"] ?? "");
       const args = (params["arguments"] ?? {}) as Record<string, unknown>;
       if (name === "memory_search") {
-        const notes = await searchNotes(env.store, String(args["query"] ?? ""));
-        return answer({ content: [{ type: "text", text: notes.length === 0 ? "nothing remembered about that" : notes.map((note) => `- ${note.text}`).join("\n") }] });
+        try {
+          const notes = await searchNotes(env.store, String(args["query"] ?? ""));
+          return answer({ content: [{ type: "text", text: notes.length === 0 ? "nothing remembered about that" : notes.map((note) => `- ${note.text}`).join("\n") }] });
+        } catch (e) {
+          // A store that cannot be read is an error the agent can retry, not
+          // "nothing was remembered".
+          return answer({ content: [{ type: "text", text: `memory could not be read: ${(e as Error).message}` }], isError: true });
+        }
       }
       if (name === "memory_add") {
         if (!isAdmin) return answer({ content: [{ type: "text", text: "memory is read-only for this key" }], isError: true });

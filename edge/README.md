@@ -172,6 +172,24 @@ export ANTHROPIC_API_KEY=<a MAGPIE_KEYS token>
 claude
 ```
 
+## Memory
+
+An agent's notes are kept in Blob (`memory/<id>.json`) and offered two ways:
+
+- **MCP** at `POST /mcp/memory` — `initialize`, `tools/list`, `tools/call` for
+  `memory_add` and `memory_search`. A read-only key may recall but not write.
+- **The Memory page** at `GET /api/memory?q=` — the tab's own shape
+  (`memories`, `projects`, `digest`, `agents`, `suggestions`, `globalKinds`),
+  with `projects`, `digest` and `suggestions` empty: they are a machine's (the
+  digest it writes into agents' instructions). `POST /api/memory/remove`
+  deletes a note; `memory/{rank,digest,promote,skill,decline}` answer 501 with
+  the reason.
+
+A note is deleted by tombstone — the Blob store has no delete in this build's
+interface — and a read walks past tombstones, so the newest *live* notes are
+what a page or a search sees. A store that cannot be read answers an error, not
+"nothing remembered".
+
 ## A provider's key pool
 
 A provider may hold several keys (`keys` in `providers.json`; `POST

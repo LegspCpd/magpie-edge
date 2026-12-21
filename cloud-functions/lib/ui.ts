@@ -312,9 +312,7 @@ export const UI_SERVED: readonly string[] = [
   "library/skills",
   "artifacts",
   "memory",
-  "memory/search",
-  "memory/add",
-  "memory/delete",
+  "memory/remove",
   "davsync",
 ];
 

@@ -44,6 +44,8 @@ const WRITE_PATHS = [
   "/api/usage",
   "/api/masking",
   "/api/plugins/builtin",
+  "/api/memory",
+  "/mcp/memory",
   "/api/plugins/off",
 ];
 

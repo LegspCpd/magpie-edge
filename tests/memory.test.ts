@@ -56,14 +56,17 @@ describe("the Memory page", () => {
     await call("/api/memory/add", { method: "POST", body: JSON.stringify({ text: "the key lives in vault" }) }, store, ADMIN);
 
     const listed = (await (await call("/api/memory", {}, store)).json()) as Record<string, any>;
-    expect(listed.notes).toHaveLength(2);
+    // The shape the Memory tab draws from.
+    expect(listed.memories).toHaveLength(2);
+    expect(Array.isArray(listed.projects)).toBe(true);
+    expect(listed.digest).toBe("");
 
     const searched = (await (await call("/api/memory?q=vault", {}, store)).json()) as Record<string, any>;
-    expect(searched.notes).toHaveLength(1);
+    expect(searched.memories).toHaveLength(1);
 
-    const removed = await call("/api/memory/delete", { method: "POST", body: JSON.stringify({ id: listed.notes[0].id }) }, store, ADMIN);
+    const removed = await call("/api/memory/remove", { method: "POST", body: JSON.stringify({ id: listed.memories[0].id }) }, store, ADMIN);
     expect(removed.status).toBe(200);
     const after = (await (await call("/api/memory", {}, store)).json()) as Record<string, any>;
-    expect(after.notes).toHaveLength(1);
+    expect(after.memories).toHaveLength(1);
   });
 });
