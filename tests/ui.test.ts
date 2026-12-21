@@ -244,7 +244,10 @@ describe("the Providers page's write side", () => {
       store,
     );
     const body = (await res.json()) as Record<string, any>;
-    expect(body.order).toEqual(["moonshot", "deepseek"]);
+    // What the page arranged comes first, in its order; the marketplace's
+    // plugins, off and waiting, follow.
+    expect(body.order.slice(0, 2)).toEqual(["moonshot", "deepseek"]);
+    expect(body.order.length).toBeGreaterThan(2);
   });
 
   it("hides a key from a plain gateway key and shows it to an admin", async () => {

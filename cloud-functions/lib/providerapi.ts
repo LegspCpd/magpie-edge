@@ -23,6 +23,8 @@ export interface ProviderPool {
   storedProviders?: Provider[];
   /** Where a provider came from, for a refusal that names it. */
   sourceOf?: (id: string) => string | undefined;
+  /** The marketplace's cards: a card is filled in, not refused. */
+  subscriptionProviders?: string[];
 }
 
 const TEST_TIMEOUT_MS = 15_000;
@@ -58,7 +60,8 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
 
   const storedList = pool.storedProviders ?? [];
   const inStore = storedList.some((provider) => provider.id === id);
-  const elsewhere = pool.providers.some((provider) => provider.id === id) && !inStore;
+  const elsewhere =
+    pool.providers.some((provider) => provider.id === id) && !inStore && !(pool.subscriptionProviders ?? []).includes(id);
   if (elsewhere) {
     // An environment provider, or an imported account: its key is not this
     // route's to copy into the store, and a copy would outlive the variable

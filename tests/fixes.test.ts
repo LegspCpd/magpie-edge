@@ -276,7 +276,9 @@ describe("the second review's findings", () => {
         env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
         store,
       });
-      return ((await res.json()) as Record<string, any>).providers[0];
+      // The marketplace's plugins are listed beside it, off and empty; the one
+      // made here is found by its id.
+      return ((await res.json()) as Record<string, any>).providers.find((provider: Record<string, any>) => provider.id === "grok");
     };
 
     // A gateway key sees the names, never a value.

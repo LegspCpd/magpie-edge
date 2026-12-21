@@ -22,6 +22,8 @@ import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "
 import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { idOf, pluginProviderListRoute, pluginProviderRoute } from "./pluginproviders.js";
+import { markResponse } from "./icons.js";
+import { presetByID } from "./presets.js";
 import { hostedPackages, pageArrangeRoute, pageFramedRoute, pageOptionsRoute, pageReadRoute, pluginPagesRoute, serveHostedFile } from "./pluginhost.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
@@ -115,8 +117,16 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // A provider's logo: the app asks for `<id>.svg` and the official assets
   // carry `<id>-color.svg`.
   const iconPath = /^\/icons\/([A-Za-z0-9._-]+)\.svg$/.exec(path);
-  if (req.method === "GET" && iconPath && !iconPath[1]!.endsWith("-color")) {
-    return new Response(null, { status: 302, headers: { location: `/icons/${iconPath[1]}-color.svg`, "cache-control": "public, max-age=86400" } });
+  if (req.method === "GET" && iconPath) {
+    const id = iconPath[1]!;
+    // The assets carry `<id>-color.svg` for the vendors the app ships with, so
+    // a plain `<id>.svg` is sent there first.
+    if (!id.endsWith("-color")) {
+      return new Response(null, { status: 302, headers: { location: `/icons/${id}-color.svg`, "cache-control": "public, max-age=86400" } });
+    }
+    // A request that reaches the function is one no asset answered: the
+    // marketplace's own names get a mark drawn from their name.
+    return markResponse(id.slice(0, -"-color".length));
   }
   if (req.method === "GET" && (path === "/favicon.ico" || path === "/apple-touch-icon.png" || path === "/favicon.png")) {
     // A browser asks for it before anything else; it is not the operator's.
@@ -632,6 +642,8 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
         .map((entry) => entry.split("=")[0]?.trim())
         .filter(Boolean);
       if (named.includes(id)) return "MAGPIE_PROVIDERS";
+      // A marketplace plugin's card is this build's, and the store fills it in.
+      if (catalog.subscriptionProviders?.includes(id)) return undefined;
       if (catalog.providers.some((provider) => provider.id === id)) return "an imported account";
       return undefined;
     },
@@ -819,7 +831,13 @@ function maskKey(key: GatewayKey): Record<string, unknown> {
   };
 }
 
-async function writeProvider(req: Request, env: Env, catalog: { providers: Provider[]; groups: Group[] }, caller: Caller, admin: boolean): Promise<Response> {
+async function writeProvider(
+  req: Request,
+  env: Env,
+  catalog: { providers: Provider[]; groups: Group[]; storedProviders?: Provider[] },
+  caller: Caller,
+  admin: boolean,
+): Promise<Response> {
   if (!admin) return errorResponse("chat", 403, "only an admin token may write providers", "permission_error");
   void caller;
   const body = await readJson(req);
@@ -828,18 +846,33 @@ async function writeProvider(req: Request, env: Env, catalog: { providers: Provi
   const id = input.id ?? input.preset;
   if (!id) return json({ error: { message: "a provider needs an id or a preset" } }, 400);
   const existing = catalog.providers.find((p) => p.id === id);
+  // A preset brings its own address, protocol and auth: the Add sheet names
+  // one and sends the key, and the editor sends a base when it has one.
+  const preset = presetByID(typeof input.preset === "string" ? input.preset : id) ?? presetByID(id);
   const provider: Provider = {
     id,
-    name: input.name ?? existing?.name ?? id,
-    base: input.base ?? existing?.base ?? {},
-    api: input.api ?? existing?.api ?? "chat",
+    name: input.name ?? existing?.name ?? preset?.name ?? id,
+    base: input.base ?? existing?.base ?? preset?.base ?? {},
+    api: input.api ?? existing?.api ?? preset?.api ?? "chat",
     key: input.key ?? existing?.key,
-    auth: input.auth ?? existing?.auth,
+    auth: input.auth ?? existing?.auth ?? preset?.auth,
     headers: input.headers ?? existing?.headers,
-    models: input.models ?? existing?.models ?? [],
+    models: input.models ?? existing?.models ?? (preset ? preset.models.map((model) => ({ id: model })) : []),
     enabled: input.enabled !== false,
   };
-  const next = [...catalog.providers.filter((p) => p.id !== id), provider];
+  // A provider that cannot answer is not switched on: the marketplace's
+  // plugins arrive with no endpoint, and the switch that would turn one on
+  // without one is answered with what it is waiting for.
+  const switchingOn = existing !== undefined && input.enabled === true;
+  if (switchingOn && provider.enabled && !(provider.base[provider.api] ?? "").trim()) {
+    return json(
+      { error: { message: "this provider has no endpoint yet: set its Base URL (and a key) before switching it on" }, code: "no_endpoint" },
+      400,
+    );
+  }
+  // What is written is the store's own list: the marketplace's cards and the
+  // environment's providers are the build's, not the store's.
+  const next = [...(catalog.storedProviders ?? []).filter((p) => p.id !== id), provider];
   await env.store.put("providers.json", next);
   return json({ provider: maskProvider(provider) });
 }

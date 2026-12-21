@@ -12,7 +12,7 @@
  */
 import { keyID, keysFromEnv, storedKeys } from "./keys.js";
 import { listAccounts, providersOfAccounts } from "./vendors/accounts.js";
-import { providersOfPlugins, type PluginCredentials } from "./pluginproviders.js";
+import { providersOfPlugins, providersOfSubscriptions, type PluginCredentials } from "./pluginproviders.js";
 import { presetByID, providerFromPreset } from "./presets.js";
 import type { Env, GatewayKey, Group, Provider, ProviderKey, RoutingMode } from "./types.js";
 
@@ -30,6 +30,12 @@ export interface Catalog {
   storedGroups?: Group[];
   /** The provider ids that came from an imported account. */
   accountProviders?: string[];
+  /**
+   * The provider ids that are the marketplace's subscription plugins: cards
+   * this build draws, off until the operator pastes an endpoint. They hold no
+   * credential of anyone's, so a write may fill one in.
+   */
+  subscriptionProviders?: string[];
   /** The vendor plugins the operator switched off. */
   pluginsOff?: Record<string, boolean>;
   /** False when settings.json could not be read: the map above says nothing. */
@@ -82,9 +88,13 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
   const removed = await env.store.get("providers.deleted.json").catch(() => undefined);
   const gone = new Set(Array.isArray(removed) ? removed.filter((id): id is string => typeof id === "string") : []);
   const fromStore = providersFromStore(doc(storedProviders));
+  // The marketplace's subscription plugins: a card each, on where the
+  // operator pasted an endpoint, off and waiting where not.
+  const subscriptions = await providersOfSubscriptions(env, pluginCredentials).catch(() => [] as Provider[]);
+  void providersOfPlugins;
   const merged = mergeProviders(
     mergeProviders(
-      mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersOfPlugins(pluginCredentials)),
+      mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), subscriptions),
       providersOfAccounts(live),
     ),
     fromStore,
@@ -112,6 +122,7 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
     storedGroups: groupsFromStore(doc(storedGroups)),
     storedProviders: fromStore,
     accountProviders: providersOfAccounts(live).map((provider) => provider.id),
+    subscriptionProviders: subscriptions.map((provider) => provider.id),
     pluginsOff: off,
     pluginsOffKnown: settingsKnown,
     unknown,
