@@ -43,6 +43,13 @@ export interface Provider {
   /** Protocol used when a model names none. */
   api: Protocol;
   key?: string;
+  /**
+   * The keys this provider may be asked on. `key` is the first of them, kept
+   * so a provider with one key reads as it always did; the gateway rotates
+   * over them and rests one that answered 401/429 instead of resting the
+   * whole provider.
+   */
+  keys?: ProviderKey[];
   auth?: AuthStyle;
   /** Extra headers sent upstream, after the auth ones. */
   headers?: Record<string, string>;
@@ -50,6 +57,13 @@ export interface Provider {
   enabled: boolean;
   /** Rest until this epoch-ms when the whole provider answered "out of credit". */
   restingUntil?: number;
+}
+
+/** One key of a provider, with the name the page draws. */
+export interface ProviderKey {
+  id: string;
+  key: string;
+  name?: string;
 }
 
 /** A routing group: several provider/model pairs an agent picks as one. */

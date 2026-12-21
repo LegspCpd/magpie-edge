@@ -54,9 +54,25 @@ export async function saveRests(store: Store, rests: Rests, now: number): Promis
   await store.put(RESTS_DOC, out).catch(() => undefined);
 }
 
-export async function markRest(store: Store, target: Target, kind: FailureKind, why: string, until: number, now: number): Promise<void> {
+export async function markRest(
+  store: Store,
+  target: Target,
+  kind: FailureKind,
+  why: string,
+  until: number,
+  now: number,
+  keyed?: { id: string },
+): Promise<void> {
   const rests = await loadRests(store, now);
-  const key = kind === "auth" || kind === "credit" || kind === "quota" ? target.provider.id : restKey(target);
+  // A provider with several keys rests the one that failed; a failure that is
+  // the account's (credit, quota) is the whole provider's.
+  const key = keyed
+    ? kind === "credit" || kind === "quota"
+      ? target.provider.id
+      : `${target.provider.id}:${keyed.id}`
+    : kind === "auth" || kind === "credit" || kind === "quota"
+      ? target.provider.id
+      : restKey(target);
   rests.until.set(key, { key, until, kind, why });
   await saveRests(store, rests, now);
 }

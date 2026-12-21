@@ -801,3 +801,80 @@ describe("an allow word inside an overlapping rule", () => {
     expect(alone).toBe("ab end");
   });
 });
+
+describe("a provider's key pool", () => {
+  it("takes several keys, lists them masked, and rests only the one that fails", async () => {
+    const store = new MemoryStore();
+    const env = { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN };
+    const save = (path: string, body: unknown) =>
+      handle({
+        request: new Request(`https://gw.example${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+          body: JSON.stringify(body),
+        }),
+        env,
+        store,
+      });
+
+    // A provider of the store's own, with two keys.
+    await save("/api/provider/save", { id: "moonshot", key: "sk-first", models: [{ id: "kimi-k2.5" }] });
+    const imported = await save("/api/keys/import", { id: "moonshot", key: "sk-first\nsk-second" });
+    const body = (await imported.json()) as Record<string, any>;
+    expect(body.added).toBe(1);
+    expect(body.had).toBe(1);
+    const card = body.providers.find((provider: { id: string }) => provider.id === "moonshot");
+    expect(card.keyList).toHaveLength(2);
+    expect(card.keyList.every((entry: { masked: string }) => !entry.masked.includes("sk-second"))).toBe(true);
+
+    // The first key is refused; the second serves the next request.
+    const auths: string[] = [];
+    const upstream = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get("authorization") ?? "";
+      auths.push(auth);
+      if (auth === "Bearer sk-first") {
+        return new Response(JSON.stringify({ error: { message: "invalid key" } }), { status: 401, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const ask = () =>
+      handle({
+        request: new Request("https://gw.example/v1/chat/completions", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+          body: JSON.stringify({ model: "moonshot/kimi-k2.5", messages: [{ role: "user", content: "hi" }] }),
+        }),
+        env,
+        store,
+        upstream,
+      });
+
+    expect((await ask()).status).toBe(200);
+    // Both keys were tried in one request: the refused one, then the other.
+    expect(auths[0]).toBe("Bearer sk-first");
+    expect(auths[1]).toBe("Bearer sk-second");
+
+    // The next request starts on the second: the failing key alone rests.
+    auths.length = 0;
+    expect((await ask()).status).toBe(200);
+    expect(auths[0]).toBe("Bearer sk-second");
+  });
+
+  it("refuses to change the keys of a provider the environment holds", async () => {
+    const store = new MemoryStore();
+    const res = await handle({
+      request: new Request("https://gw.example/api/keys/import", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id: "deepseek", key: "sk-new" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-env" },
+      store,
+    });
+    expect(res.status).toBe(409);
+  });
+});

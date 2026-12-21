@@ -161,6 +161,14 @@ export ANTHROPIC_API_KEY=<a MAGPIE_KEYS token>
 claude
 ```
 
+## A provider's key pool
+
+A provider may hold several keys (`keys` in `providers.json`; `POST
+/api/keys/import` adds one per line). The gateway asks them in turn and, when
+one answers 401 or 429, rests *that key* rather than the whole provider — the
+next request starts on another. A credit or quota failure still rests the
+provider, because it is the account's.
+
 ## The marketplace's plugins
 
 magpie's Plugins page lists a community OpenCode plugin per retired

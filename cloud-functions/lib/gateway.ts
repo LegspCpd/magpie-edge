@@ -19,7 +19,7 @@ import { addUsage } from "./ir.js";
 import { protocolFor, resolveModel, targetRef, type Target } from "./model.js";
 import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
 import { newRecordId, recordUsage } from "./usage.js";
-import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, Protocol } from "./types.js";
+import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKey, Protocol } from "./types.js";
 import { keyAllows } from "./keys.js";
 import { loadSettings } from "./ui.js";
 import { refreshAccounts } from "./vendors/accounts.js";
@@ -118,13 +118,17 @@ export async function handleCompletion(
   let attemptNo = 0;
 
   for (const target of targets) {
-    attemptNo += 1;
-    const attemptStart = env.now();
-    const upstreamProtocol = protocolFor(target);
-    const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started);
+    // A provider with several keys is asked on each in turn: one that answers
+    // 401 or 429 rests that key alone, and the next request starts on another.
+    for (const key of keysOf(target.provider)) {
+      attemptNo += 1;
+      const attemptStart = env.now();
+      if (isResting(rests, target.provider.id, key)) continue;
+      const upstreamProtocol = protocolFor(target);
+      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key);
 
     if (outcome.ok) {
-      attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, millis: env.now() - attemptStart, keyId: target.provider.id });
+      attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, millis: env.now() - attemptStart, keyId: key.id });
       // A stream writes its own row when it ends, with the usage the vendor
       // reported; a whole reply has its usage already.
       if (outcome.usageKnown) {
@@ -133,19 +137,20 @@ export async function handleCompletion(
       return outcome.response;
     }
 
-    attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, error: outcome.message, millis: env.now() - attemptStart, keyId: target.provider.id });
-    lastFailure = { status: outcome.status, message: outcome.message, kind: outcome.kind };
+      attempts.push({ provider: target.provider.id, model: target.model, status: outcome.status, error: outcome.message, millis: env.now() - attemptStart, keyId: key.id });
+      lastFailure = { status: outcome.status, message: outcome.message, kind: outcome.kind };
 
-    if (outcome.clientFault) {
-      // A 4xx the vendor blamed on the request itself: no other candidate
-      // would take it either, and resting the provider would be a lie.
-      await record(env, caller, undefined, outcome.status, started, attempts);
-      return errorResponse(from, outcome.status, outcome.message, "invalid_request_error");
+      if (outcome.clientFault) {
+        // A 4xx the vendor blamed on the request itself: no other candidate
+        // would take it either, and resting anything would be a lie.
+        await record(env, caller, undefined, outcome.status, started, attempts);
+        return errorResponse(from, outcome.status, outcome.message, "invalid_request_error");
+      }
+
+      const rest = restUntil(outcome.kind, { retryAfterHeader: outcome.retryAfter, now: env.now(), attempt: attemptNo });
+      if (rest.until > env.now()) await markRest(env.store, target, outcome.kind, rest.why, rest.until, env.now(), key);
+      if (!canFailOver(outcome.kind)) break;
     }
-
-    const rest = restUntil(outcome.kind, { retryAfterHeader: outcome.retryAfter, now: env.now(), attempt: attemptNo });
-    if (rest.until > env.now()) await markRest(env.store, target, outcome.kind, rest.why, rest.until, env.now());
-    if (!canFailOver(outcome.kind)) break;
   }
 
   await record(env, caller, undefined, lastFailure?.status ?? 502, started, attempts);
@@ -170,6 +175,7 @@ async function attemptOnce(
   replyHooks: PluginHooks[],
   pluginContext: PluginContext,
   started: number,
+  key?: ProviderKey,
 ): Promise<Outcome> {
   const base = upstreamURL(target, to);
   if (!base) return { ok: false, status: 502, message: `provider ${target.provider.id} has no base URL for ${to}`, kind: "bad_request" };
@@ -182,7 +188,7 @@ async function attemptOnce(
   const payload = mustTranslate
     ? new TextEncoder().encode(JSON.stringify(build(from, to, ir, target.model)))
     : renameModel(rawBody, asked, target.model);
-  const headers = upstreamHeaders(clientReq, target, to, ir.stream);
+  const headers = upstreamHeaders(clientReq, target, to, ir.stream, key?.key);
 
   const timeout = AbortSignal.timeout(ir.stream ? STREAM_TIMEOUT_MS : WHOLE_TIMEOUT_MS);
   let res: Response;
@@ -429,6 +435,18 @@ async function record(
   });
 }
 
+/** The keys a provider may be asked on: its list, or the one it was saved with. */
+export function keysOf(provider: Provider): ProviderKey[] {
+  if (provider.keys && provider.keys.length > 0) return provider.keys;
+  return provider.key ? [{ id: provider.key.slice(0, 4), key: provider.key }] : [{ id: "nokey", key: "" }];
+}
+
+/** Whether this key answered too recently to be asked again. */
+function isResting(rests: { until: Map<string, { until: number }> }, providerID: string, key: ProviderKey): boolean {
+  const entry = rests.until.get(`${providerID}:${key.id}`) ?? rests.until.get(providerID);
+  return entry !== undefined && entry.until > Date.now();
+}
+
 export function parse(protocol: Protocol, body: unknown): IrRequest {
   switch (protocol) {
     case "chat":
@@ -529,9 +547,9 @@ export function streamingURL(url: string, protocol: Protocol): string {
   return `${base}:streamGenerateContent?alt=sse`;
 }
 
-function upstreamHeaders(clientReq: Request, target: Target, protocol: Protocol, stream: boolean): Headers {
+function upstreamHeaders(clientReq: Request, target: Target, protocol: Protocol, stream: boolean, override?: string): Headers {
   const headers = new Headers({ "content-type": "application/json", accept: stream ? "text/event-stream" : "application/json" });
-  const key = target.provider.key;
+  const key = override ?? target.provider.key;
   const auth = target.provider.auth ?? defaultAuth(protocol);
   if (key) {
     if (auth === "bearer") headers.set("authorization", `Bearer ${key}`);

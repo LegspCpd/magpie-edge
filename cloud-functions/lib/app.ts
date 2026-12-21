@@ -23,7 +23,7 @@ import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
-import { accountModels, arrange, listModels, providerAction, revealKey } from "./providerapi.js";
+import { accountModels, arrange, keysAction, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
 
@@ -372,6 +372,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (req.method === "POST" && path === "/api/provider/key") {
     return revealKey(req, env, catalog, isAdmin(env, caller));
+  }
+  const keysActionPath = /^\/api\/keys\/(import|rename|replace|remove)$/.exec(path);
+  if (req.method === "POST" && keysActionPath) {
+    return keysAction(keysActionPath[1], req, env, { ...catalog, sourceOf: (id: string) => (catalog.accountProviders?.includes(id) ? "an imported account" : "MAGPIE_PROVIDERS") }, isAdmin(env, caller));
   }
   if (req.method === "POST" && path === "/api/providers/arrange") {
     return arrange(req, env, catalog, isAdmin(env, caller));

@@ -113,6 +113,12 @@ export async function providersRoute(catalog: Catalog, url: URL, options: { reve
  * name no pattern would guess (`Ocp-Apim-Subscription-Key`), so the default
  * is to hide, not to guess.
  */
+/** A key as a card may show it: four characters, then the last two. */
+export function maskKeyValue(key: string | undefined): string {
+  if (!key) return "";
+  return `${key.slice(0, 4)}…${key.slice(-2)}`;
+}
+
 export function providerCard(provider: Provider, revealHeaders = false): Record<string, unknown> {
   const chat = provider.base.chat ?? "";
   return {
@@ -133,8 +139,10 @@ export function providerCard(provider: Provider, revealHeaders = false): Record<
     // /api/provider/key.
     key: {
       set: Boolean(provider.key),
-      masked: provider.key ? `${provider.key.slice(0, 4)}…${provider.key.slice(-4)}` : "",
+      masked: maskKeyValue(provider.key),
     },
+    // Every key the provider holds, each masked: a pool rotates over them.
+    keyList: (provider.keys ?? []).map((key) => ({ id: key.id, name: key.name ?? "", masked: maskKeyValue(key.key) })),
     enabled: provider.enabled,
     models: provider.models.map((model) => model.id),
     modelList: provider.models.map((model) => ({ id: model.id, name: model.name ?? model.id, api: model.api ?? "" })),
@@ -255,6 +263,10 @@ export const UI_SERVED: readonly string[] = [
   "provider/test",
   "provider/detect",
   "provider/accountmodels",
+  "keys/import",
+  "keys/rename",
+  "keys/replace",
+  "keys/remove",
   "provider/move",
   "accounts",
   "accounts/import",
@@ -302,5 +314,5 @@ export const UI_SERVED: readonly string[] = [
 ];
 
 /** The paths in `UI_SERVED` that answer a POST rather than a GET. */
-export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings", "plugins/builtin", "plugins/off", "masking/allow", "masking/clear", "masking/import", "masking/preview", "masking/rules", "masking/route", "groups/save", "provider/save", "provider/delete", "provider/test", "provider/detect", "provider/move", "provider/accountmodels", "accounts/import",
+export const UI_WRITE: readonly string[] = ["provider", "provider/models", "provider/key", "providers/arrange", "settings", "plugins/builtin", "plugins/off", "masking/allow", "masking/clear", "masking/import", "masking/preview", "masking/rules", "masking/route", "groups/save", "provider/save", "provider/delete", "provider/test", "provider/detect", "provider/move", "provider/accountmodels", "keys/import", "keys/rename", "keys/replace", "keys/remove", "accounts/import",
   "groups/delete", "groups/pick", "groups/arrange", "groups/preview", "groups/found", "groups/history", "groups/defaults", "groups/first", "groups/ofone", "groups/import", "groups/like"];

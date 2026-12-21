@@ -10,6 +10,7 @@
  */
 import { json, readJson } from "./http.js";
 import { providerCard } from "./ui.js";
+import { keyIdOf } from "./config.js";
 import { protocolFor } from "./model.js";
 import { presetByID, providerFromPreset } from "./presets.js";
 import type { Caller } from "./keys.ts";
@@ -300,6 +301,95 @@ export async function accountModels(req: Request, pool: ProviderPool): Promise<R
     // The account the list came from: one per vendor here.
     account: "",
   });
+}
+
+/**
+ * `keys/<action>`: a provider's key pool — the Editor's Add keys, rename,
+ * replace and remove, in `internal/gui/assets/keyedit.js`.
+ *
+ * Only a provider the store holds may be changed: an environment or account
+ * provider's key is not this route's to copy (the same rule as a save).
+ */
+export async function keysAction(action: string, req: Request, env: Env, pool: ProviderPool, isAdmin: boolean): Promise<Response> {
+  if (!isAdmin) return json({ error: "only an admin token may change a provider's keys" }, 403);
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const input = body.value as Record<string, unknown>;
+  const id = typeof input.id === "string" ? input.id : "";
+  const ref = typeof input.ref === "string" ? input.ref : "";
+
+  const stored = pool.storedProviders ?? [];
+  const provider = stored.find((entry) => entry.id === id);
+  if (!provider) {
+    if (pool.providers.some((entry) => entry.id === id)) {
+      const from = pool.sourceOf?.(id) ?? "outside the store";
+      return json({ error: `provider ${id} comes from ${from}: change it there rather than here` }, 409);
+    }
+    return json({ error: `no provider ${id}` }, 404);
+  }
+
+  const keys = [...(provider.keys ?? (provider.key ? [{ id: keyIdOf(provider.key), key: provider.key }] : []))];
+  switch (action) {
+    case "import": {
+      // One key per line (or comma), as the page's field takes them.
+      const raw = typeof input.key === "string" ? input.key : "";
+      const incoming = raw
+        .split(/[\n,]/)
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0);
+      if (incoming.length === 0) return json({ error: "no key was given" }, 400);
+      let added = 0;
+      let had = 0;
+      for (const value of incoming) {
+        const keyID = keyIdOf(value);
+        if (keys.some((key) => key.id === keyID)) {
+          had += 1;
+          continue;
+        }
+        keys.push({ id: keyID, key: value });
+        added += 1;
+      }
+      return savePool(env, pool, provider, keys, isAdmin, { added, had });
+    }
+    case "rename": {
+      const key = keys.find((entry) => entry.id === ref);
+      if (!key) return json({ error: `no key ${ref}` }, 404);
+      key.name = typeof input.name === "string" ? input.name.trim() : key.name;
+      return savePool(env, pool, provider, keys, isAdmin);
+    }
+    case "replace": {
+      const index = keys.findIndex((entry) => entry.id === ref);
+      const value = typeof input.key === "string" ? input.key.trim() : "";
+      if (index < 0) return json({ error: `no key ${ref}` }, 404);
+      if (!value) return json({ error: "no new key was given" }, 400);
+      const keyID = keyIdOf(value);
+      if (keys.some((entry) => entry.id === keyID && entry.id !== ref)) return json({ error: "that key is already there" }, 400);
+      keys[index] = { id: keyID, key: value, name: keys[index].name };
+      return savePool(env, pool, provider, keys, isAdmin);
+    }
+    case "remove": {
+      const next = keys.filter((entry) => entry.id !== ref);
+      if (next.length === keys.length) return json({ error: `no key ${ref}` }, 404);
+      return savePool(env, pool, provider, next, isAdmin);
+    }
+    default:
+      return json({ error: `keys/${action} is not one this deployment serves` }, 501);
+  }
+}
+
+async function savePool(
+  env: Env,
+  pool: ProviderPool,
+  provider: Provider,
+  keys: { id: string; key: string; name?: string }[],
+  isAdmin: boolean,
+  extra: Record<string, unknown> = {},
+): Promise<Response> {
+  const saved: Provider = { ...provider, keys, key: keys[0]?.key };
+  const others = (pool.storedProviders ?? []).filter((entry) => entry.id !== provider.id);
+  await env.store.put("providers.json", [...others, saved]);
+  const list = [...(pool.providers ?? []).filter((entry) => entry.id !== provider.id), saved];
+  return json({ providers: list.map((entry) => providerCard(entry, isAdmin)), ...extra });
 }
 
 /** `POST /api/provider/key`: the card's eye. A deployment only shows it to an admin. */

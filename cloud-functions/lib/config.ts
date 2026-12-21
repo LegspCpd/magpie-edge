@@ -13,7 +13,7 @@
 import { keysFromEnv, storedKeys } from "./keys.js";
 import { listAccounts, providersOfAccounts } from "./vendors/accounts.js";
 import { presetByID, providerFromPreset } from "./presets.js";
-import type { Env, GatewayKey, Group, Provider, RoutingMode } from "./types.js";
+import type { Env, GatewayKey, Group, Provider, ProviderKey, RoutingMode } from "./types.js";
 
 export interface Catalog {
   providers: Provider[];
@@ -107,6 +107,31 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
   };
 }
 
+/** The keys a stored provider lists: `keys` (strings or objects), else its one key. */
+function keysOf(provider: Partial<Provider>): ProviderKey[] {
+  const raw = Array.isArray(provider.keys) ? provider.keys : [];
+  const out: ProviderKey[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry) out.push({ id: keyIdOf(entry), key: entry });
+    else if (entry && typeof entry === "object" && typeof (entry as ProviderKey).key === "string" && (entry as ProviderKey).key) {
+      const key = entry as ProviderKey;
+      out.push({ id: key.id || keyIdOf(key.key), key: key.key, name: key.name });
+    }
+  }
+  if (out.length === 0 && typeof provider.key === "string" && provider.key) out.push({ id: keyIdOf(provider.key), key: provider.key });
+  return out;
+}
+
+/** A key's id in the store: a hash of its value, never a prefix of it. */
+export function keyIdOf(key: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `pk_${hash.toString(16).padStart(8, "0")}`;
+}
+
 function orderProviders(providers: Provider[], order: unknown): Provider[] {
   if (!Array.isArray(order)) return providers;
   const ids = order.filter((id): id is string => typeof id === "string");
@@ -159,7 +184,8 @@ export function providersFromStore(value: unknown): Provider[] {
       name: provider.name ?? preset?.name ?? id,
       base,
       api: provider.api ?? preset?.api ?? "chat",
-      key: provider.key,
+      key: provider.key ?? keysOf(provider)[0]?.key,
+      keys: keysOf(provider),
       auth: provider.auth ?? preset?.auth,
       headers: provider.headers,
       models: Array.isArray(provider.models)
