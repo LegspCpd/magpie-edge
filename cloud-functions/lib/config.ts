@@ -12,6 +12,7 @@
  */
 import { keyID, keysFromEnv, storedKeys } from "./keys.js";
 import { listAccounts, providersOfAccounts } from "./vendors/accounts.js";
+import { providersOfPlugins, type PluginCredentials } from "./pluginproviders.js";
 import { presetByID, providerFromPreset } from "./presets.js";
 import type { Env, GatewayKey, Group, Provider, ProviderKey, RoutingMode } from "./types.js";
 
@@ -66,9 +67,14 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
   // unknown, never "nothing is off": every account is held back until it is.
   let off: Record<string, boolean> = {};
   let settingsKnown = true;
+  // The marketplace's subscription plugins the operator gave an endpoint:
+  // they are providers of this deployment's own, beside the native ones.
+  let pluginCredentials: PluginCredentials = {};
   try {
     const settingsDoc = (await env.store.get("settings.json")) as Record<string, unknown> | undefined;
     off = (settingsDoc?.["pluginsOff"] ?? {}) as Record<string, boolean>;
+    const held = settingsDoc?.["pluginProviders"];
+    pluginCredentials = held && typeof held === "object" && !Array.isArray(held) ? (held as PluginCredentials) : {};
   } catch {
     settingsKnown = false;
   }
@@ -77,7 +83,10 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
   const gone = new Set(Array.isArray(removed) ? removed.filter((id): id is string => typeof id === "string") : []);
   const fromStore = providersFromStore(doc(storedProviders));
   const merged = mergeProviders(
-    mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersOfAccounts(live)),
+    mergeProviders(
+      mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersOfPlugins(pluginCredentials)),
+      providersOfAccounts(live),
+    ),
     fromStore,
   ).filter((provider) => !gone.has(provider.id));
   // The page's order is a list of ids, not a copy of the providers: a copy

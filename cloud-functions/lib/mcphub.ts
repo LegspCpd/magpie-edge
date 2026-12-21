@@ -10,6 +10,7 @@ import { json, readJson } from "./http.js";
 import { addNote, searchNotes } from "./memoryapi.js";
 import { search } from "./searchapi.js";
 import { addDays, calculate, convert, daysBetween } from "./calctool.js";
+import { TOOL_SPECS, callTool } from "./toolpack.js";
 import type { Catalog } from "./gateway.js";
 import type { Env } from "./types.js";
 
@@ -48,6 +49,9 @@ export async function mcpHub(env: Env, req: Request, catalog: Catalog, caller: H
             description: "Search the web, when this deployment has a search API set up",
             inputSchema: { type: "object", properties: { query: { type: "string" }, count: { type: "number" } }, required: ["query"] },
           },
+          // The marketplace's tool plugins: the pages they contribute, each
+          // answered by `lib/toolpack.ts`.
+          ...TOOL_SPECS.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
           {
             name: "calculate",
             description: "Work out exact arithmetic, e.g. (1+2)*3 or 2^10 or sqrt(2)",
@@ -109,6 +113,21 @@ export async function mcpHub(env: Env, req: Request, catalog: Catalog, caller: H
           if (!found.ok) return answer({ content: [{ type: "text", text: found.why ?? "no search" }], isError: true });
           const text = found.hits.map((hit) => `- ${hit.title}\n  ${hit.url}\n  ${hit.snippet}`).join("\n");
           return answer({ content: [{ type: "text", text: text || "nothing found" }] });
+        }
+        case "fetch_url":
+        case "read_urls":
+        case "skill_search":
+        case "skill_read":
+        case "memory_query":
+        case "session_archive":
+        case "fs_put":
+        case "fs_get":
+        case "fs_list":
+        case "fs_checkpoint":
+        case "model_health":
+        case "market_lookup": {
+          const tool = await callTool(name, args, { env, admin: caller.admin });
+          return answer({ content: [{ type: "text", text: tool.text }], ...(tool.isError ? { isError: true } : {}) });
         }
         case "calculate": {
           try {

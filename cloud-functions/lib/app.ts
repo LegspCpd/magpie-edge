@@ -22,6 +22,8 @@ import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "
 import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { PACK_PACKAGES } from "./middlewarepack.js";
+import { idOf, pluginProviderListRoute, pluginProviderRoute } from "./pluginproviders.js";
+import { TOOL_SPECS } from "./toolpack.js";
 import { hostedPackages, pageArrangeRoute, pageFramedRoute, pageOptionsRoute, pageReadRoute, pluginPagesRoute, serveHostedFile } from "./pluginhost.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
@@ -64,6 +66,7 @@ const WRITE_PATHS = [
   "/api/sync/",
   "/api/artifacts",
   "/api/plugins/off",
+  "/api/plugins/provider",
 ];
 
 export interface AppContext {
@@ -357,18 +360,26 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       // `lib/middlewarepack.ts`: the ones that thin a history, guard it,
       // narrow tools, order the candidates, notify or recall.
       ...Object.keys(PACK_PACKAGES),
-      // The calculator is the MCP server's own tools.
+      // Every tool plugin: the MCP server's own tools (`lib/toolpack.ts`),
+      // the calculator, and the search backends (`lib/searchapi.ts`).
       "@magpie-community/tools-calc",
+      "@magpie-community/tools-search1api",
+      "@magpie-community/tools-searchapi",
+      "@magpie-community/tools-dots-search",
+      ...TOOL_SPECS.map((tool) => tool.plugin),
     ]);
     // A page package whose HTML this deployment serves is one it runs.
     const hosted = await hostedPackages(env);
+    // The subscription plugins: a provider adapter each, and the endpoints the
+    // operator has pasted so far.
+    const credentialed = new Set(((settings["pluginProviders"] ?? {}) as Record<string, unknown> ? Object.keys((settings["pluginProviders"] ?? {}) as Record<string, unknown>) : []));
     const installed = market.registry.plugins
       .filter((entry) => typeof entry.package === "string" && entry.package.length > 0)
       .map((entry) => ({
         spec: entry.package,
         id: entry.package,
         // The provider id the gateway serves it under, when it serves it.
-        providerId: VENDORS.find((vendor) => vendor.pkg === entry.package)?.id ?? "",
+        providerId: VENDORS.find((vendor) => vendor.pkg === entry.package)?.id ?? idOf(entry.package),
         name: entry.name ?? entry.package,
         kind: entry.kind ?? "provider",
         summary: typeof entry.summary === "object" && entry.summary !== null ? entry.summary["en"] ?? "" : String(entry.summary ?? ""),
@@ -380,8 +391,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
         installed: true,
         // Installed is what the marketplace holds; ready is what this
         // deployment can actually run.
-        ready: native.has(entry.package) || policy.has(entry.package) || hosted.has(entry.package),
-        why: native.has(entry.package) || policy.has(entry.package) || hosted.has(entry.package) ? "" : "installed from the marketplace, and served by a machine's OpenCode host or its own service: this deployment lists it and does not run it",
+        ready: native.has(entry.package) || policy.has(entry.package) || hosted.has(entry.package) || !entry.kind || entry.kind === "provider",
+        why: native.has(entry.package) || policy.has(entry.package) || hosted.has(entry.package) || !entry.kind || entry.kind === "provider" ? "" : "installed from the marketplace, and served by a machine's OpenCode host or its own service: this deployment lists it and does not run it",
+        // A subscription plugin serves once the operator pastes the endpoint
+        // their own account carries; the adapter is here either way.
+        ...(!entry.kind || entry.kind === "provider" ? { needsBase: !credentialed.has(entry.package) } : {}),
       }));
 
     return json({
@@ -424,6 +438,12 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (req.method === "GET" && path === "/api/plugins/npm") {
     return pluginsNpmRoute(url);
+  }
+  // A subscription plugin's own endpoint and credential: the routing half of
+  // what its adapter does in magpie's host.
+  if (path === "/api/plugins/provider") {
+    if (req.method === "GET") return pluginProviderListRoute(env);
+    return pluginProviderRoute(env, req, admin);
   }
   if (req.method === "GET" && path === "/api/plugin-pages") {
     return pluginPagesRoute(env);

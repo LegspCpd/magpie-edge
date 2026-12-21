@@ -243,6 +243,37 @@ one answers 401 or 429, rests *that key* rather than the whole provider — the
 next request starts on another. A credit or quota failure still rests the
 provider, because it is the account's.
 
+## A subscription plugin, served as a provider
+
+Each `@magpie-community/opencode-*-auth` plugin signs an account into a vendor's
+console on the operator's own machine and lets magpie route that subscription.
+The signing-in half needs a browser; the routing half is a gateway's job, and
+every one of those vendors speaks the OpenAI chat protocol behind an endpoint
+the account holds. So each plugin is a provider here:
+
+1. `POST /api/plugins/provider` with `{"package": "…", "base": "https://…/v1", "key": "…"}`
+   (or with `models` named by hand);
+2. the models come back — read from `<base>/models` when the vendor lists them;
+3. `<providerId>/<model>` is a model like any other: `/v1/models` lists it, the
+   gateway routes to it, the ledger counts it, pins and rests apply.
+
+`GET /api/plugins/provider` says which plugins have an endpoint so far, and
+`{"package": "…", "remove": true}` takes one out. The eleven vendors with a
+bespoke adapter (`lib/vendors/`) keep it.
+
+## A tool plugin, run
+
+Every tool plugin of the marketplace is a tool on the shared MCP server
+(`lib/toolpack.ts`): `fetch_url` and `read_urls` (winfetch, specstream),
+`skill_search` and `skill_read` (skills, over the Library), `memory_query` and
+`session_archive` (memorysql, over the notes and the ledger), `fs_put` /
+`fs_get` / `fs_list` / `fs_checkpoint` (layerfs, a layered workspace in the
+store), `model_health` (modellens, from the ledger), `market_lookup` (goanyapi,
+through `MAGPIE_GOANYAPI_ENDPOINT`), and `calculate` / `convert_units` /
+`date_math` (calc). The search plugins are backends of the same `web_search`:
+`search1api`, `searchapi`, `specstream` and `dots` beside Tavily, Brave, Exa,
+Jina and SearXNG.
+
 ## A page plugin, hosted
 
 A package with `magpie.page` in its package.json is a page: an HTML file the

@@ -33,6 +33,12 @@ export const SEARCH_APIS: readonly SearchApi[] = [
   { id: "exa", name: "Exa", needsKey: true },
   { id: "jina", name: "Jina Reader", needsKey: true },
   { id: "searxng", name: "SearXNG", needsKey: false },
+  // The marketplace's own search plugins (`tools-search1api`, `tools-searchapi`,
+  // `tools-specstream`, `tools-dots-search`): their APIs, behind the same tool.
+  { id: "search1api", name: "Search1API", needsKey: true },
+  { id: "searchapi", name: "SearchApi", needsKey: true },
+  { id: "specstream", name: "SpecStream", needsKey: true },
+  { id: "dots", name: "Dots (Xiaohongshu)", needsKey: false },
 ];
 
 export interface SearchConfig {
@@ -82,6 +88,46 @@ export function requestFor(config: SearchConfig, query: string, count: number): 
       return {
         url: `https://s.jina.ai/${encodeURIComponent(query)}`,
         init: { method: "GET", headers: auth({ authorization: `Bearer ${config.key}`, "x-respond-with": "json" }) },
+      };
+    case "search1api":
+      if (!config.key) return undefined;
+      return {
+        url: "https://api.search1api.com/search",
+        init: {
+          method: "POST",
+          headers: auth({ authorization: `Bearer ${config.key}` }),
+          body: JSON.stringify({ query, max_results: count, search_service: "google" }),
+        },
+      };
+    case "searchapi":
+      if (!config.key) return undefined;
+      return {
+        url: `https://www.searchapi.io/api/v1/search?engine=google&q=${encodeURIComponent(query)}&api_key=${encodeURIComponent(config.key)}`,
+        init: { method: "GET", headers: auth() },
+      };
+    case "specstream":
+      // A search that answers with the source page of each value: the same
+      // call, read for its pages.
+      if (!config.key && !config.endpoint) return undefined;
+      return {
+        url: `${(config.endpoint || "https://api.specstream.dev").replace(/\/+$/, "")}/search`,
+        init: {
+          method: "POST",
+          headers: auth(config.key ? { authorization: `Bearer ${config.key}` } : {}),
+          body: JSON.stringify({ query, limit: count }),
+        },
+      };
+    case "dots":
+      // Dots reads Xiaohongshu through a browser profile, which a function has
+      // none of: the operator's own Dots endpoint stands in for it.
+      if (!config.endpoint) return undefined;
+      return {
+        url: `${config.endpoint.replace(/\/+$/, "")}/search`,
+        init: {
+          method: "POST",
+          headers: auth(config.key ? { authorization: `Bearer ${config.key}` } : {}),
+          body: JSON.stringify({ query, limit: count }),
+        },
       };
     case "searxng":
       if (!config.endpoint) return undefined;
