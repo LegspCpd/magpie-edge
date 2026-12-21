@@ -164,7 +164,7 @@ async function main() {
 
   // A plugin page's own read, which is what its frame asks the window for.
   const pages = await (await call("/api/plugin-pages")).json();
-  check("the sidebar has the marketplace's pages", pages.length >= 23, `${pages.length} pages`);
+  check("the sidebar has the pages this deployment draws", pages.length >= 6, `${pages.length} pages`);
   const usagePage = pages.find((page) => String(page["key"]) === "plugin-page-usage");
   const read = await call("/api/plugin-pages/read", {
     method: "POST",

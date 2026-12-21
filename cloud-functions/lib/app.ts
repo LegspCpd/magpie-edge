@@ -22,6 +22,8 @@ import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "
 import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { idOf, pluginProviderListRoute, pluginProviderRoute } from "./pluginproviders.js";
+import { conversationOf, turnOf } from "./conversations.js";
+import type { UsageRecord } from "./types.js";
 import { markResponse } from "./icons.js";
 import { presetByID } from "./presets.js";
 import { hostedPackages, pageArrangeRoute, pageFramedRoute, pageOptionsRoute, pageReadRoute, pluginPagesRoute, serveHostedFile } from "./pluginhost.js";
@@ -754,6 +756,61 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     );
     if (!done.ok) return json({ error: done.error ?? "that credential was not taken" }, done.status ?? 400);
     return json({ state: "done", agent: vendor.id, user: done.account?.label ?? vendor.name, token: true });
+  }
+
+  // The Sessions page: the conversations this gateway served, grouped by the
+  // session each call named. A machine would read files here; this deployment
+  // reads its own ledger, and says so in the shape the page draws.
+  if (req.method === "GET" && path === "/api/sessions/manage") {
+    const only = url.searchParams.get("agent") ?? "";
+    const rows = (await recentRows(env, 3000)).filter((row) => row.session && (!only || row.agent === only));
+    const bySession = new Map<string, UsageRecord[]>();
+    for (const row of rows) {
+      const id = row.session ?? "";
+      bySession.set(id, [...(bySession.get(id) ?? []), row]);
+    }
+    const settings = await loadSettings(env);
+    const template = sessionTitleTemplate(settings);
+    const sessions = [...bySession].map(([id, turns]) => {
+      turns.sort((a, b) => a.at - b.at);
+      const last = turns[turns.length - 1]!;
+      const model = `${last.provider}/${last.model}`;
+      const built = conversationOf(id, turns.map(turnOf), template);
+      return {
+        id,
+        agent: last.agent ?? "",
+        cwd: "",
+        // A session this deployment served has no file and no resume line:
+        // what it has is the turns, which is what the page's cards show.
+        title: built.title,
+        last: last.at,
+        gateway: true,
+        deletable: false,
+        permanent: true,
+        uses: turns.length,
+        messages: turns.length,
+        models: [model],
+        provider: last.provider,
+        tokens: turns.reduce((sum, row) => sum + (row.inTokens ?? 0) + (row.outTokens ?? 0), 0),
+      };
+    });
+    const known = await (await import("./agentpack.js")).agentEntries(env);
+    const agentsHere = [...new Set(rows.map((row) => row.agent ?? ""))].filter(Boolean);
+    return json({
+      agent: only || agentsHere[0] || "",
+      home: "",
+      sessions: sessions.sort((a, b) => b.last - a.last),
+      agents: agentsHere.map((id) => ({
+        id,
+        name: known.find((agent) => agent.id === id)?.name ?? id,
+        // What the page's chip prints beside the name.
+        count: sessions.filter((session) => session.agent === id).length,
+        sessions: sessions.filter((session) => session.agent === id).length,
+        turns: sessions.filter((session) => session.agent === id).reduce((sum, session) => sum + session.uses, 0),
+      })),
+      more: false,
+      trash: [],
+    });
   }
 
   // Which agents' own session history the window may read. A deployment keeps
