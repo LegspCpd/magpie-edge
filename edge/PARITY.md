@@ -32,6 +32,7 @@ computer itself (a terminal, a tray, a native binary); the page says so.
 | Budget per key | **Here** — `lib/budget.ts` |
 | OTLP traces | **Here** — `lib/otlp.ts` |
 | Search (a provider that cannot search, answered by a search API) | **Here** — `lib/searchapi.ts` (Tavily, Brave, Exa, Jina, SearXNG) and a `web_search` tool on the MCP server |
+| Discover: the community marketplace, its registry refreshed every six hours | **Here** — `lib/marketplace.ts` (a snapshot in `lib/registry.json` when no mirror answers), with the 12 subscription plugins served natively marked installed |
 | One MCP server replacing the Library's several | **Here**, for what the deployment offers (`lib/mcphub.ts`); the Library's own servers are **Sync** |
 
 ## Providers and keys

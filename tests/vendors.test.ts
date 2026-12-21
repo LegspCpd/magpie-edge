@@ -401,3 +401,29 @@ describe("settings that cannot be read", () => {
     expect(seen.some((url) => url.includes("workos.com") || url.includes("token"))).toBe(false);
   });
 });
+
+describe("Discover's registry", () => {
+  it("lists the whole marketplace, with the plugins this deployment serves marked installed", async () => {
+    const res = await handle({
+      request: new Request("https://gw.example/api/plugins/listings", { headers: { authorization: `Bearer ${ADMIN}` } }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store: new MemoryStore(),
+      upstream: (async () => new Response("no mirror here", { status: 502 })) as unknown as typeof fetch,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(res.status).toBe(200);
+    // The registry this build carries: the whole marketplace, not only ours.
+    expect(body.listings.length).toBeGreaterThan(100);
+    expect(body.stale).toBe(true);
+
+    const grok = body.listings.find((listing: { package: string }) => listing.package === "@magpie-community/opencode-grok-auth");
+    expect(grok).toMatchObject({ installed: true, builtin: true, kind: "provider" });
+    expect(grok.note.length).toBeGreaterThan(0);
+
+    // A plugin this deployment does not serve is listed and not installed.
+    const other = body.listings.find((listing: { package: string; installed: boolean }) => !listing.installed);
+    expect(other).toBeDefined();
+    // Eleven packages: qoder and qoder-cn are the same one.
+    expect(body.builtin).toBeGreaterThanOrEqual(11);
+  });
+});

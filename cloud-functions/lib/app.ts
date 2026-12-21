@@ -30,6 +30,8 @@ import { ollamaChat, ollamaShow, ollamaTags, ollamaVersion } from "./ollama.js";
 import { mcpHub } from "./mcphub.js";
 import { searchRoute } from "./searchapi.js";
 import { compatResponse } from "./uicompat.js";
+import { listingsOf, registry } from "./marketplace.js";
+import { VENDORS } from "./vendors/specs.js";
 import { libraryRoute } from "./libraryapi.js";
 import { issueKeyRoute, revokeKeyRoute } from "./issuedkeys.js";
 import { statuslineRoute } from "./statusline.js";
@@ -362,18 +364,20 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     });
   }
   if (req.method === "GET" && path === "/api/plugins/listings") {
-    // Discover's list: the marketplace's plugins, which this deployment ships
-    // as built-ins — so they are listed, and installed.
+    // Discover's list: magpie-community's registry, every plugin in it, with
+    // the ones this deployment implements marked as installed.
+    const settings = await loadSettings(env);
+    const off = (settings["pluginsOff"] ?? {}) as Record<string, boolean>;
+    const served = new Set(VENDORS.filter((vendor) => !vendor.unavailable && off[vendor.id] !== true).map((vendor) => vendor.pkg));
+    const fresh = await registry(env);
+    const lang = (typeof settings["language"] === "string" && settings["language"]) || (req.headers.get("accept-language") ?? "en").split(",")[0]?.split("-")[0] || "en";
+    const listings = listingsOf(fresh.registry, served, lang);
     return json({
-      listings: vendorPlugins(((await loadSettings(env))["pluginsOff"] ?? {}) as Record<string, boolean>).map((vendor) => ({
-        package: vendor["pkg"],
-        name: vendor["name"],
-        kind: "provider",
-        note: vendor["sub"],
-        installed: true,
-        builtin: true,
-      })),
-      stale: false,
+      listings,
+      // True when the registry is the copy this build carries, not a fresh read.
+      stale: fresh.stale,
+      total: listings.length,
+      builtin: listings.filter((listing) => listing.builtin).length,
     });
   }
   if (req.method === "GET" && path === "/api/plugins/npm") {
