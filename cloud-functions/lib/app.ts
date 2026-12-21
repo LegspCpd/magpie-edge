@@ -23,7 +23,7 @@ import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
-import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
+import { accountModels, arrange, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
 
@@ -109,6 +109,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     path === "/api/provider/test" ||
     path === "/api/provider/detect" ||
     path === "/api/provider/models" ||
+    path === "/api/provider/accountmodels" ||
     path === "/api/provider/key" ||
     path === "/api/groups/preview" ||
     path === "/api/groups/history" ||
@@ -365,6 +366,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (req.method === "POST" && path === "/api/provider/models") {
     return listModels(req, env, catalog);
+  }
+  if (req.method === "POST" && path === "/api/provider/accountmodels") {
+    return accountModels(req, catalog);
   }
   if (req.method === "POST" && path === "/api/provider/key") {
     return revealKey(req, env, catalog, isAdmin(env, caller));

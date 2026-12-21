@@ -762,3 +762,32 @@ describe("a rule that runs past a pattern", () => {
     expect(out).toBe("key «magpie:1» here");
   });
 });
+
+describe("masks that only partly overlap", () => {
+  it("keeps neither tail in the clear", () => {
+    // A rule that starts before a pattern and ends inside it.
+    const first = maskText("ab sk-live-abcdef123456 here", new Map(), [], ["ab sk-live-abcdef"]);
+    expect(first).not.toContain("123456");
+    // A rule that starts inside a pattern and runs past it.
+    const second = maskText("key sk-live-abcdef123456/tail here", new Map(), [], ["live-abcdef123456/tail"]);
+    expect(second).not.toContain("/tail");
+    expect(second).toBe("key «magpie:1» here");
+  });
+});
+
+describe("an account's models", () => {
+  it("answers the list the provider was saved with", async () => {
+    const res = await handle({
+      request: new Request("https://gw.example/api/provider/accountmodels", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ id: "deepseek" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a" },
+      store: new MemoryStore(),
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(res.status).toBe(200);
+    expect(body.models.some((model: { id: string }) => model.id === "deepseek-v4-pro")).toBe(true);
+  });
+});

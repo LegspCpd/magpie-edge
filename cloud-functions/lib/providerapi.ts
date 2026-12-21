@@ -281,6 +281,27 @@ export async function move(env: Env, pool: ProviderPool, input: Record<string, u
   return json({ providers: providers.map((provider) => providerCard(provider, isAdmin)) });
 }
 
+/**
+ * `POST /api/provider/accountmodels`: what one account of a provider serves.
+ *
+ * An imported vendor account carries its vendor's whole list here — this
+ * deployment keeps one account per vendor, so its models are the provider's —
+ * and a key-based provider answers the list it was saved with.
+ */
+export async function accountModels(req: Request, pool: ProviderPool): Promise<Response> {
+  const body = await readJson(req);
+  if (!body.ok) return json({ error: body.message }, body.status);
+  const input = body.value as Record<string, unknown>;
+  const id = typeof input.id === "string" ? input.id : "";
+  const provider = pool.providers.find((entry) => entry.id === id);
+  if (!provider) return json({ error: `no provider ${id}` }, 404);
+  return json({
+    models: provider.models.map((model) => ({ id: model.id, name: model.name ?? model.id })),
+    // The account the list came from: one per vendor here.
+    account: "",
+  });
+}
+
 /** `POST /api/provider/key`: the card's eye. A deployment only shows it to an admin. */
 export async function revealKey(req: Request, env: Env, pool: ProviderPool, isAdmin: boolean): Promise<Response> {
   void env;

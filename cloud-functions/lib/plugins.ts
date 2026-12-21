@@ -274,16 +274,26 @@ export function maskText(
       else hits.push({ start: match.index, end: match.index + match[0].length });
     }
   }
-  // Left to right, the longest match at a start wins; a match inside one
-  // already taken is dropped.
+  // Overlapping matches are merged into one span before anything is masked:
+  // a rule that starts inside a pattern's match and runs past it (or the other
+  // way round) must not leave its tail in the clear.
   hits.sort((a, b) => a.start - b.start || b.end - a.end);
+  const spans: Hit[] = [];
+  for (const hit of hits) {
+    const last = spans[spans.length - 1];
+    if (last && hit.start <= last.end) {
+      last.end = Math.max(last.end, hit.end);
+      continue;
+    }
+    spans.push({ start: hit.start, end: hit.end });
+  }
 
   let out = "";
   let at = 0;
-  for (const hit of hits) {
-    if (hit.start < at) continue;
-    const match = text.slice(hit.start, hit.end);
-    out += text.slice(at, hit.start);
+  for (const span of spans) {
+    if (span.start < at) continue;
+    const match = text.slice(span.start, span.end);
+    out += text.slice(at, span.start);
     if (allowed(match, allow)) {
       out += match;
     } else {
@@ -294,7 +304,7 @@ export function maskText(
       }
       out += placeholder;
     }
-    at = hit.end;
+    at = span.end;
   }
   return out + text.slice(at);
 }
