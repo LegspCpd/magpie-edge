@@ -247,3 +247,22 @@ describe("what a client asks about its own session", () => {
     expect(trace.trace.tokens.in).toBe(1);
   });
 });
+
+describe("the page a browser could not read", () => {
+  it("answers the shape a page reads instead of a 501", async () => {
+    const store = new MemoryStore();
+    // A list a page draws from.
+    const updates = (await (await call("/api/plugins/updates", {}, store, ADMIN)).json()) as Record<string, any>;
+    expect(updates.updates).toEqual([]);
+
+    // A page's own field the state has to carry for it to draw.
+    const state = (await (await call("/api/state", {}, store, ADMIN)).json()) as Record<string, any>;
+    expect(state.gatewayOther).toBeNull();
+    expect(state.gatewayHeld).toBeNull();
+
+    // The Gateway page reads its own state from /api/providers.
+    const providers = (await (await call("/api/providers", {}, store, ADMIN)).json()) as Record<string, any>;
+    expect(providers.gateway).toMatchObject({ running: true, mine: true });
+    expect(providers.providers[0].agents).toEqual([]);
+  });
+});

@@ -18,12 +18,14 @@ export interface PageEntry {
   replaces?: string;
 }
 
-/** The pages this deployment draws itself, in the order the sidebar keeps. */
-export const PAGES: readonly PageEntry[] = [
-  { key: "gateway", title: "Gateway", replaces: "gateway" },
-  { key: "routing", title: "Routing", replaces: "routing" },
-  { key: "usage", title: "Usage", replaces: "usage" },
-];
+/**
+ * The pages a plugin draws here: none.
+ *
+ * The Gateway, Routing and Usage pages are the app's own built-in views, and a
+ * plugin page whose key they already hold is refused by the window's kernel
+ * ("page gateway is taken"). A deployment adds no page of its own.
+ */
+export const PAGES: readonly PageEntry[] = [];
 
 export function pluginPagesRoute(): Response {
   return json(PAGES);

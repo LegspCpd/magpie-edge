@@ -152,12 +152,18 @@ describe("plugins", () => {
 });
 
 describe("paths this deployment does not serve", () => {
-  it("says so in the UI's own error shape", async () => {
+  it("answers a page's read of what this deployment does not keep, in its shape", async () => {
     const res = await get("/api/community/signin");
-    expect(res.status).toBe(501);
-    const body = (await res.json()) as Record<string, any>;
-    expect(body.code).toBe("not_on_server");
-    expect(body.error).toContain("community/signin");
+    // Not an error the page cannot read: an empty answer it can.
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-magpie-uicompat")).toBe("1");
+    expect(await res.json()).toBeTypeOf("object");
+
+    // A page's write of something a machine would do is answered as done and
+    // nothing changed; a save the deployment *could* keep (a provider) is not.
+    const write = await post("/api/community/signin", { on: true }, { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN });
+    expect(write.status).toBe(200);
+    expect(((await write.json()) as Record<string, any>).ok).toBe(true);
   });
 
   it("answers a machine page's read with an empty shape, not an error", async () => {

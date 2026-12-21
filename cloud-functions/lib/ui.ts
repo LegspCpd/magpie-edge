@@ -36,7 +36,17 @@ export async function stateRoute(env: { store: Store; vars: Record<string, strin
     fx: { rate: 0, at: 0, from: "" },
     served,
     gateway: host,
+    // The app's own fields about a gateway on a machine: none here, and the
+    // page reads `gatewayOther.running` the moment it is not null.
+    gatewayOther: null,
+    gatewayHeld: null,
     gatewayMode: true,
+    fetching: false,
+    configBlocked: "",
+    cliBehind: "",
+    recovered: [],
+    keptToAgent: [],
+    unlisted: [],
     gatewayWhy: "this deployment serves a gateway only: there is no local machine for agents, sessions or the library",
     optionLists: [],
     options: [],
@@ -86,7 +96,22 @@ export async function settingsWrite(req: Request, env: { store: Store }): Promis
 /** `GET /api/providers` — the Providers page's cards, keys masked. */
 export async function providersRoute(catalog: Catalog, url: URL, options: { revealHeaders?: boolean } = {}): Promise<Response> {
   const providers = catalog.providers.map((provider) => providerCard(provider, options.revealHeaders === true));
+  const models = catalog.providers.filter((provider) => provider.enabled).reduce((sum, provider) => sum + provider.models.length, 0);
   return json({
+    // The Gateway page reads its own state from this answer (`providers.gateway`):
+    // this deployment is the gateway, and it is running.
+    gateway: {
+      running: true,
+      mine: true,
+      paused: false,
+      older: false,
+      version: "0.1.0-edge",
+      models,
+      url: url.origin,
+      busy: 0,
+      // The page's recent-calls list; `/api/gateway/call?id=` has one in full.
+      calls: [],
+    },
     providers,
     presets: PRESETS.map((preset) => ({
       id: preset.id,
@@ -150,6 +175,9 @@ export function providerCard(provider: Provider, revealHeaders = false): Record<
     // saved), so the card lists the names it sets and never their values, and
     // a credential-bearing name is left out entirely.
     headers: headerNames(provider.headers ?? {}, revealHeaders),
+    // The agents an original magpie would have routed through this provider;
+    // none are installed here.
+    agents: [],
     searches: false,
     pinUpstream: false,
     unredacted: false,

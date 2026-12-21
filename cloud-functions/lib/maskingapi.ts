@@ -86,6 +86,14 @@ export async function maskingRoute(action: string, req: Request, env: Env, isAdm
       });
     }
 
+    case "summary":
+      // What was masked in a window: this deployment keeps the rules, not a
+      // history of the values it replaced.
+      return json({ words: allow.length, masked: 0, sent: 0, days: [], rules: ruleWords(settings).length });
+
+    case "records":
+      return json({ records: [], limit: 0 });
+
     default:
       return json(
         { error: `${action}: the masking page's model files and its rules editor belong to a magpie running on a machine, so this deployment does not serve them` },

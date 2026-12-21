@@ -13,7 +13,7 @@ import { errorResponse, json, readJson, text } from "./http.js";
 import type { IrUsage } from "./ir.js";
 import { checkKey, tokenOf, type Caller } from "./keys.js";
 import { recentRows, summarise } from "./usage.js";
-import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
+import { groupsRoute, modelsRoute, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
 import { BUILTINS, featuresList, pluginState } from "./plugins.js";
 import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugins } from "./vendors/accounts.js";
 import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
@@ -29,6 +29,8 @@ import { artifactsRoute, servePage } from "./artifacts.js";
 import { ollamaChat, ollamaShow, ollamaTags, ollamaVersion } from "./ollama.js";
 import { mcpHub } from "./mcphub.js";
 import { searchRoute } from "./searchapi.js";
+import { compatResponse } from "./uicompat.js";
+import { libraryRoute } from "./libraryapi.js";
 import { issueKeyRoute, revokeKeyRoute } from "./issuedkeys.js";
 import { statuslineRoute } from "./statusline.js";
 import { loginRequired, loginRoute, logoutRoute, sameSecret, sessionOf, sessionRoute } from "./auth.js";
@@ -102,6 +104,16 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       protocols: ["chat", "responses", "anthropic", "gemini"],
       docs: "https://github.com/LegspCpd/magpie-edge",
     });
+  }
+  // A provider's logo: the app asks for `<id>.svg` and the official assets
+  // carry `<id>-color.svg`.
+  const iconPath = /^\/icons\/([A-Za-z0-9._-]+)\.svg$/.exec(path);
+  if (req.method === "GET" && iconPath && !iconPath[1]!.endsWith("-color")) {
+    return new Response(null, { status: 302, headers: { location: `/icons/${iconPath[1]}-color.svg`, "cache-control": "public, max-age=86400" } });
+  }
+  if (req.method === "GET" && (path === "/favicon.ico" || path === "/apple-touch-icon.png" || path === "/favicon.png")) {
+    // A browser asks for it before anything else; it is not the operator's.
+    return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
   }
   if (req.method === "GET" && (path === "/healthz" || path === "/api/hello")) {
     return json({ ok: true, name: "magpie", version: VERSION });
@@ -297,15 +309,46 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     return json({
       plugins: [
         ...BUILTINS.map((plugin) => ({
+          // The page names a plugin by its `spec`; a built-in's is its id.
+          spec: `builtin:${plugin.id}`,
           id: plugin.id,
           name: plugin.name,
           kind: plugin.kind,
           summary: plugin.summary,
+          version: "1",
+          // Shipped with the deployment: there is nothing to update.
+          latest: "",
+          autoUpdated: true,
+          off: !pluginState([plugin], settings)[plugin.id]?.enabled,
           builtin: true,
           ...pluginState([plugin], settings)[plugin.id],
         })),
-        ...vendorPlugins(((settings["pluginsOff"] ?? {}) as Record<string, boolean>)).map((vendor) => ({ ...vendor, builtin: true })),
+        ...vendorPlugins(((settings["pluginsOff"] ?? {}) as Record<string, boolean>)).map((vendor) => ({
+          ...vendor,
+          spec: String(vendor["pkg"] ?? vendor["id"]),
+          // Shipped with the deployment: the version is this build's.
+          version: "1.0.0",
+          latest: "",
+          autoUpdated: true,
+          off: vendor["off"] === true,
+          builtin: true,
+        })),
       ],
+    });
+  }
+  if (req.method === "GET" && path === "/api/plugins/listings") {
+    // Discover's list: the marketplace's plugins, which this deployment ships
+    // as built-ins — so they are listed, and installed.
+    return json({
+      listings: vendorPlugins(((await loadSettings(env))["pluginsOff"] ?? {}) as Record<string, boolean>).map((vendor) => ({
+        package: vendor["pkg"],
+        name: vendor["name"],
+        kind: "provider",
+        note: vendor["sub"],
+        installed: true,
+        builtin: true,
+      })),
+      stale: false,
     });
   }
   if (req.method === "GET" && path === "/api/plugins/npm") {
@@ -403,6 +446,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     const id = path.startsWith("/v1/magpie/keys/") ? decodeURIComponent(path.slice("/v1/magpie/keys/".length)) : "";
     if (req.method === "DELETE") return revokeKeyRoute(env, id, catalog.storedKeys ?? [], admin);
     return issueKeyRoute(env, req, caller, catalog.storedKeys ?? [], admin);
+  }
+  // The Library page's own reads and writes: the document a machine applies.
+  if (path === "/api/library" || path.startsWith("/api/library/")) {
+    return libraryRoute(env, req, path.slice("/api/".length));
   }
   if (path === "/api/search") {
     return searchRoute(env, req, url, admin);
@@ -560,7 +607,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (path.startsWith("/api/")) {
     const machine = machinePage(path.slice("/api/".length), req.method);
     if (machine) return machine;
-    return notOnServer(path.slice("/api/".length));
+    // The app's own pages ask for a great deal a gateway does not keep: each
+    // gets the empty shape it reads, so the page draws instead of showing an
+    // error.
+    return compatResponse(path.slice("/api/".length), req.method);
   }
 
   return json({ error: { message: `no route for ${req.method} ${path}`, type: "not_found" } }, 404);

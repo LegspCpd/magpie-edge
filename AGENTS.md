@@ -40,6 +40,11 @@ this port are:
 function behind), with the environment variables of the shell. Sign in at
 `/login` with `MAGPIE_ADMIN_USER` / `MAGPIE_ADMIN_PASSWORD`.
 
+`npm run browse` walks every page of the UI in the local Chrome and fails on any
+console error or unreadable answer: a page that asks for something this
+deployment does not keep must be answered an empty shape (`lib/uicompat.ts`,
+`lib/emptypages.ts`), never a 501. `npm run shots` writes a screenshot per page.
+
 ## Adding a capability
 
 1. Find the original's behaviour in `reference/subsystems/` (and the source link

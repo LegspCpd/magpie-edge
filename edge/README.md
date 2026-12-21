@@ -139,7 +139,10 @@ runs it.
 
 Locally, `npm run check` is the same minute: typecheck, static audit, tests,
 build. `npm run dev` then serves the deployment on `http://127.0.0.1:3426` the
-way the platform does — `edge/dist/public` in front, the function behind it.
+way the platform does — `edge/dist/public` in front, the function behind it —
+and `npm run browse` walks every page of the UI in the local Chrome, failing on
+any console error or unreadable answer; `npm run shots` writes a screenshot per
+page.
 
 ## Deploying the way the platform does it
 

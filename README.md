@@ -40,6 +40,13 @@ the same variables a deployment gets (`MAGPIE_KEYS`, `MAGPIE_ADMIN_USER`,
 function behind it, exactly as the platform does, so `/login` and the pages work
 on loopback.
 
+With it running, two scripts walk the UI in the Chrome already on the machine:
+
+```sh
+npm run browse   # every page, and every console error or failed read it made
+npm run shots    # a screenshot per page, in edge/dist/shots/
+```
+
 To run it on EdgeOne: a project at this repository's root (it reads
 `edgeone.json` and `cloud-functions/`), the build command `npm run build`, the
 output folder `edge/dist/public`, and at least one environment variable:

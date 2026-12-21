@@ -104,6 +104,8 @@ describe("the official UI's API surface", () => {
     // instead of an error.
     console.log(`  UI coverage: ${report.served}/${report.uiPaths} implemented (${report.percent}%), ${answered} answered`);
     expect(report.uiPaths).toBeGreaterThan(100);
+    // Every path the UI asks is answered: a page draws, it never meets a 501.
+    expect(answered).toBeGreaterThanOrEqual(report.uiPaths - 10);
     expect(answered).toBeGreaterThanOrEqual(report.served);
     // Every route this deployment serves that the UI actually asks for is
     // counted; the rest of UI_SERVED is routes the UI reaches indirectly.
