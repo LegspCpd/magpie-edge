@@ -46,7 +46,7 @@ Measured by `git ls-files '*.go' | xargs wc -l`, newest first.
 | `middleware` | 3,913 | The JS gateway middleware chain | **partly**: in-process middleware exists; the JS modules are **n/a** |
 | `usageapi` | 3,543 | The remote usage API | **ported** in `lib/usageapi.ts` |
 | `routes` | 2,699 | Routing strategies | **ported** in `lib/routing.ts` (order, rotation, least-used, weight, smart, cheapest, speed) |
-| `budget` | 2,694 | Per-key spend caps | **pending**: needs prices (there) and a spend store (one document away) |
+| `budget` | 2,694 | Per-key spend caps | **ported** in `lib/budget.ts`: a key's tokens or dollars in a window, checked against the ledger before its request goes out (`caller-keys/budget-key` sets it) |
 | `otlp` | 2,663 | OpenTelemetry export | **pending**: an OTLP/HTTP JSON exporter is small |
 | `masking` | 2,494 | The masking rules editor | **ported** in `maskingapi.ts` |
 | `fasttools`, `skillscan`, `imgmask`, `ppocr`, `imagemcp`, `browsermcp` | 13,000 | Agent-side helpers, local OCR, a browser bridge | **n/a (machine)** |
@@ -63,8 +63,7 @@ count and how much of the UI's own `api()` surface is answered.
 
 ## What is left, in the order worth doing
 
-1. `budget` — a key's spend cap, from the ledger's prices.
-2. `otlp` — traces to a collector, from the ledger's rows.
-3. `artifact` — a page host over static files and Blob.
-4. The gateway's remaining routes: the Ollama API (a small shim), `/v1/magpie/*`
+1. `otlp` — traces to a collector, from the ledger's rows.
+2. `artifact` — a page host over static files and Blob.
+3. The gateway's remaining routes: the Ollama API (a small shim), `/v1/magpie/*`
    reads, the MCP hub.

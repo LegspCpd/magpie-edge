@@ -120,6 +120,7 @@ export function storedKeys(value: unknown): GatewayKey[] {
       // Undefined when the record carries no flag: a key written before the
       // switch existed is not one the operator switched off.
       admin: typeof key.admin === "boolean" ? key.admin : undefined,
+      budget: key.budget && typeof key.budget === "object" ? key.budget : undefined,
       used: typeof key.used === "number" ? key.used : 0,
       createdAt: key.createdAt,
     });

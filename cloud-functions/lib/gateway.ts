@@ -18,10 +18,11 @@ import type { IrRequest, IrResponse, IrStreamEvent, IrUsage } from "./ir.js";
 import { addUsage } from "./ir.js";
 import { protocolFor, resolveModel, targetRef, type Target } from "./model.js";
 import { canFailOver, classify, loadRests, markRest, nextCursor, order, restUntil } from "./routing.js";
-import { newRecordId, recordUsage } from "./usage.js";
+import { newRecordId, recentRows, recordUsage } from "./usage.js";
 import { sessionOf } from "./conversations.js";
 import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKey, Protocol } from "./types.js";
 import { keyAllows, keyID } from "./keys.js";
+import { budgetVerdict } from "./budget.js";
 import { loadSettings } from "./ui.js";
 import { refreshAccounts } from "./vendors/accounts.js";
 import { BUILTINS, activeHooks, allowWords, ruleWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
@@ -72,6 +73,13 @@ export async function handleCompletion(
   if (!keyAllows(caller, ir.model)) {
     // A key limited to some models is checked once the ref is known.
     return errorResponse(from, 403, `this key may not use ${ir.model}`, "permission_error");
+  }
+
+  // A key held to a budget is checked against what it has used, before this
+  // request goes out (as magpie's budget point does).
+  const budget = await budgetVerdict(env, caller.key, (limit) => recentRows(env, limit));
+  if (!budget.ok) {
+    return errorResponse(from, 429, budget.why ?? "this key has used its budget", "rate_limit_error");
   }
 
   // A sign-in about to expire is renewed here, on the path that uses it — and

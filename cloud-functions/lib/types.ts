@@ -113,6 +113,8 @@ export interface GatewayKey {
   maxRpm?: number;
   /** This key may write providers, groups, keys and settings. */
   admin?: boolean;
+  /** What it may use in a window, from `lib/budget.ts`. */
+  budget?: { tokens?: number; cost?: number; windowMs?: number };
   /** Total requests allowed; 0 means unlimited. */
   maxRequests?: number;
   used?: number;

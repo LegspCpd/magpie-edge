@@ -40,6 +40,10 @@ export function keyJSON(key: GatewayKey): Record<string, unknown> {
     admin: key.admin === true,
     models: key.models ?? [],
     used: key.used ?? 0,
+    // What it may use in a window (tokens, dollars, hours), and what it has.
+    budget: key.budget
+      ? { tokens: key.budget.tokens ?? 0, cost: key.budget.cost ?? 0, windowHours: Math.round((key.budget.windowMs ?? 86_400_000) / 3_600_000) }
+      : { tokens: 0, cost: 0, windowHours: 24 },
     // A limit is requests here, not dollars: this deployment keeps no price
     // ledger per key, and saying a dollar figure would be a guess.
     limit: key.maxRequests ?? 0,
@@ -132,6 +136,21 @@ export async function keyAction(
       if (!key) return json({ error: `no key ${id}` }, 404);
       const limit = Number(input.limit ?? 0);
       key.maxRequests = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined;
+      await env.store.put("keys.json", keys);
+      return json(keysJSON(withEnvironment(keys, pool)));
+    }
+    case "budget-key": {
+      if (isEnvOnly(id)) return envOwned(id);
+      const key = keys.find((entry) => entry.id === id);
+      if (!key) return json({ error: `no key ${id}` }, 404);
+      const tokens = Number(input.tokens ?? 0);
+      const cost = Number(input.cost ?? 0);
+      const hours = Number(input.windowHours ?? 24);
+      const budget: { tokens?: number; cost?: number; windowMs?: number } = {};
+      if (Number.isFinite(tokens) && tokens > 0) budget.tokens = Math.floor(tokens);
+      if (Number.isFinite(cost) && cost > 0) budget.cost = cost;
+      if (Number.isFinite(hours) && hours > 0) budget.windowMs = Math.floor(hours) * 3_600_000;
+      key.budget = Object.keys(budget).length > 0 ? budget : undefined;
       await env.store.put("keys.json", keys);
       return json(keysJSON(withEnvironment(keys, pool)));
     }
