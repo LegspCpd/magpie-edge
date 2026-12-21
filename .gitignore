@@ -24,3 +24,5 @@
 .scratch/
 
 .devstore/
+
+.devstore-e2e/

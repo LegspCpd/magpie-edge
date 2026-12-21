@@ -18,6 +18,7 @@
     "browse": "node edge/scripts/browse.mjs",
     "verify": "node edge/scripts/verify.mjs",
     "apiaudit": "node edge/scripts/apiaudit.mjs",
+    "e2e": "node edge/scripts/e2e.mjs",
     "settings": "node edge/scripts/settingscheck.mjs",
     "shots": "node edge/scripts/shots.mjs"
   },

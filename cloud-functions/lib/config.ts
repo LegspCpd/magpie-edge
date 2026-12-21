@@ -233,7 +233,12 @@ export function providersFromEnv(raw: string | undefined): Provider[] {
     const id = trimmed.slice(0, equals).trim();
     const rest = trimmed.slice(equals + 1).trim();
     const preset = presetByID(id);
-    const [maybeBase, maybeKey] = rest.includes("|") ? rest.split("|", 2) : ["", rest];
+    // `id=base|key|model,model`: the models a vendor the catalogue does not
+    // know serves, since nothing else can name them.
+    const parts = rest.split("|");
+    const maybeBase = parts[0] ?? "";
+    const maybeKey = parts[1] ?? (rest.includes("|") ? "" : rest);
+    const named = (parts[2] ?? "").split(",").map((model) => model.trim()).filter((model) => model.length > 0);
     if (!preset) {
       // Unknown vendor: an OpenAI-compatible base and a key is all we can infer.
       const base = maybeBase.trim().replace(/\/+$/, "");
@@ -244,7 +249,7 @@ export function providersFromEnv(raw: string | undefined): Provider[] {
         api: "chat",
         key: maybeKey.trim(),
         auth: "bearer",
-        models: [],
+        models: named.map((model) => ({ id: model })),
         enabled: true,
       });
       continue;
