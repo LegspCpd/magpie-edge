@@ -449,6 +449,9 @@ async function record(
     cacheWriteTokens: usage?.cacheWrite ?? 0,
     reasoningTokens: usage?.reasoning ?? 0,
     keyId: target?.provider.id,
+    // The gateway key that asked: a budget is held against this, never against
+    // the provider's own key.
+    callerKeyId: caller.key?.id,
     attempts,
     // The conversation the agent named: the sessions page is grouped from the
     // ledger, so one row is the whole record of the turn (and two requests at

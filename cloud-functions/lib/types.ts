@@ -166,7 +166,10 @@ export interface UsageRecord {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   reasoningTokens: number;
+  /** The provider key the turn went out on. */
   keyId?: string;
+  /** The gateway key that asked, which a budget is held against. */
+  callerKeyId?: string;
   attempts: Attempt[];
   /** The conversation the agent said this turn belongs to, when it said one. */
   session?: string;

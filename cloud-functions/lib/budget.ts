@@ -40,8 +40,9 @@ export function spendOf(rows: UsageRecord[], key: GatewayKey | undefined, now: n
   let requests = 0;
   for (const row of rows) {
     if (row.at < since) continue;
-    if (key && row.keyId && row.keyId !== key.id && row.keyId !== key.token) continue;
-    if (key && !row.keyId) continue;
+    // The spend is the key's own: `callerKeyId` is the gateway key that asked,
+    // where `keyId` names the provider key the turn went out on.
+    if (key && row.callerKeyId !== key.id) continue;
     used += (row.inTokens ?? 0) + (row.outTokens ?? 0);
     cost += costOf(priceOf({ provider: { id: row.provider } as never, model: row.model }), {
       input: row.inTokens,

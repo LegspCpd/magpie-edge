@@ -42,7 +42,7 @@ describe("a key's budget", () => {
     await store.put("keys.json", [{ id, token: "plain-key", enabled: true, used: 0, budget: { tokens: 100 } }]);
 
     // 120 tokens in the window's window: nothing left.
-    await seedRow(store, { id: "r1", at: NOW - 60_000, keyId: id, provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 100, outTokens: 20, agent: "claude", millis: 10 });
+    await seedRow(store, { id: "r1", at: NOW - 60_000, callerKeyId: id, keyId: "pk", provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 100, outTokens: 20, agent: "claude", millis: 10 });
 
     const res = await ask(store);
     expect(res.status).toBe(429);
@@ -54,7 +54,7 @@ describe("a key's budget", () => {
     const store = new MemoryStore();
     const id = "k_plain";
     await store.put("keys.json", [{ id, token: "plain-key", enabled: true, used: 0, budget: { tokens: 1000 } }]);
-    await seedRow(store, { id: "r1", at: NOW - 60_000, keyId: id, provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 10, outTokens: 2, agent: "claude", millis: 10 });
+    await seedRow(store, { id: "r1", at: NOW - 60_000, callerKeyId: id, keyId: "pk", provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 10, outTokens: 2, agent: "claude", millis: 10 });
     expect((await ask(store)).status).toBe(200);
 
     const set = await call("/api/caller-keys/budget-key", { method: "POST", body: JSON.stringify({ id, tokens: 5, cost: 1.5, windowHours: 12 }) }, store);
@@ -63,6 +63,23 @@ describe("a key's budget", () => {
     expect(key.budget).toMatchObject({ tokens: 5, cost: 1.5, windowHours: 12 });
 
     // Five tokens now: the next request is refused.
+    expect((await ask(store)).status).toBe(429);
+  });
+});
+
+describe("a budget counts the key's own spend", () => {
+  it("adds up the turns that key asked for, and no one else's", async () => {
+    const store = new MemoryStore();
+    const mine = "k_mine";
+    const other = "k_other";
+    await store.put("keys.json", [{ id: mine, token: "plain-key", enabled: true, used: 0, budget: { tokens: 100 } }]);
+
+    // Another key's spend does not count against this one.
+    await seedRow(store, { id: "r1", at: NOW - 60_000, callerKeyId: other, provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 5000, outTokens: 5000, agent: "claude", millis: 1 });
+    expect((await ask(store)).status).toBe(200);
+
+    // Its own does.
+    await seedRow(store, { id: "r2", at: NOW - 30_000, callerKeyId: mine, provider: "deepseek", model: "deepseek-v4-pro", status: 200, inTokens: 90, outTokens: 20, agent: "claude", millis: 1 });
     expect((await ask(store)).status).toBe(429);
   });
 });
