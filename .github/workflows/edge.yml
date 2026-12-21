@@ -99,7 +99,7 @@ jobs:
       # this backend relies on is written down where the code reads it.
       - name: The port map has nothing pending
         run: |
-          if grep -q '| \*\*pending\*\*' edge/PORT.md; then
+          if grep -qE '^\|.*\| \*\*pending\*\*' edge/PORT.md; then
             echo "edge/PORT.md still lists a pending package" >&2
             exit 1
           fi

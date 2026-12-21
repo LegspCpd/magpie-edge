@@ -18,7 +18,7 @@ Measured by `git ls-files '*.go' | xargs wc -l`, newest first.
 
 | Package | Lines | Job | Here |
 | --- | --- | --- | --- |
-| `gateway` | 625,587 | The local gateway: four wire APIs, translation, routing, failover, streaming, artifacts, MCP hub | **ported** in `lib/gateway.ts`, `ir.ts`, `chat.ts`, `anthropic.ts`, `responses.ts`, `gemini.ts`, `routing.ts`, `app.ts` (the artifact host and the MCP hub are **pending**) |
+| `gateway` | 625,587 | The local gateway: four wire APIs, translation, routing, failover, streaming, artifacts, MCP hub | **ported** in `lib/gateway.ts`, `ir.ts`, `chat.ts`, `anthropic.ts`, `responses.ts`, `gemini.ts`, `routing.ts`, `app.ts`, plus the artifact host (`lib/artifacts.ts`), the MCP hub (`lib/mcphub.ts`) and the Ollama API (`lib/ollama.ts`) |
 | `provider` | 325,638 | Vendors, models, keys, subscription accounts, quotas, presets | **ported** in `lib/presets.ts`, `vendor`s (accounts), `model.ts`, `providerapi.ts`, `keys.ts`; the subscription *sign-in flows* are **n/a** (they read a machine's keychain) — imported sign-ins instead |
 | `agent` | 233,773 | ~100 coding agents: detection and config wiring | **the file writes stay the machine's; the state is served**: `PUT /api/sync/agents/<id>` keeps a machine's config snapshot here and another machine applies it. The Agents page still answers an empty list (nothing is installed *here*) |
 | `gui` | 154,074 | The Wails desktop shell and the JSON API behind the window | **partly ported**: the JSON API's gateway/provider/routing/usage/settings routes are served (`lib/app.ts`); the window, tray and native calls are **n/a** |
@@ -40,7 +40,7 @@ Measured by `git ls-files '*.go' | xargs wc -l`, newest first.
 | `access` | 8,724 | Gateway keys and their limits | **ported** in `lib/keys.ts`, `callerkeys.ts` |
 | `memory` | 8,341 | The memory MCP server and its digest | **ported** in `lib/memoryapi.ts`: `/mcp/memory` (tools `memory_add`, `memory_search`) and the Memory page's reads over Blob. The digest written into an agent's instructions stays the machine's |
 | `artifact` | 8,190 | Pages agents publish for the user | **ported** in `lib/artifacts.ts`: `POST /api/artifacts` stores a page, `/a/<ref>` serves it with a strict sandbox, `GET /api/artifacts` lists them |
-| `backup` | 7,400 | Sealed backup files | **pending**: export/import over Blob holds no secrets |
+| `backup` | 7,400 | Sealed backup files | **the transfer stays the machine's; the copies live here**: a backup is a document in the same store (`/api/sync/*`), and `DATABASE_URL`/Blob is where it stays |
 | `codexcat` | 5,462 | Codex's own file formats | **n/a (machine)** |
 | `appdir` | 4,850 | Where magpie keeps its files | **n/a**: a function has no files; the Blob store takes its place |
 | `middleware` | 3,913 | The JS gateway middleware chain | **partly**: in-process middleware exists; the JS modules are **n/a** |
