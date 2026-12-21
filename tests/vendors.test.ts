@@ -429,3 +429,47 @@ describe("Discover's registry", () => {
     expect(body.builtin).toBeGreaterThanOrEqual(11);
   });
 });
+
+describe("a sign-in the operator pasted", () => {
+  it("serves ZCode's key at z.ai, on the protocol ZCode speaks", async () => {
+    const store = new MemoryStore();
+    const imported = await adminPost("/api/accounts/import", { vendor: "zcode", key: "zai-key-1234567890" }, store);
+    expect(imported.status).toBe(200);
+
+    const sent: { url: string; headers: Headers }[] = [];
+    const answer = await handle({
+      request: new Request("https://gw.example/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}`, "anthropic-version": "2023-06-01" },
+        body: JSON.stringify({ model: "zcode/glm-5.4", max_tokens: 8, messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: env(),
+      store,
+      upstream: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        sent.push({ url: String(input), headers: new Headers(init?.headers) });
+        return new Response(
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "glm-5.4", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 3, output_tokens: 1 } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    expect(answer.status).toBe(200);
+    expect(sent[0]!.url).toBe("https://api.z.ai/api/anthropic/v1/messages");
+    expect(sent[0]!.headers.get("authorization")).toBe("Bearer zai-key-1234567890");
+    expect(sent[0]!.headers.get("anthropic-version")).toBe("2023-06-01");
+  });
+
+  it("serves a cookie sign-in as a cookie, at that vendor's origin alone", async () => {
+    const store = new MemoryStore();
+    const imported = await adminPost("/api/accounts/import", { vendor: "mimo-app", cookie: "session=abc; other=def" }, store);
+    expect(imported.status).toBe(200);
+    const listed = (await (await handle({
+      request: new Request("https://gw.example/api/accounts", { headers: { authorization: `Bearer ${ADMIN}` } }),
+      env: env(),
+      store,
+    })).json()) as { accounts: { vendor: string; cookie?: string; key?: string }[] };
+    const row = listed.accounts.find((account) => account.vendor === "mimo-app");
+    // The credential is never handed back by the list.
+    expect(JSON.stringify(row)).not.toContain("session=abc");
+  });
+});

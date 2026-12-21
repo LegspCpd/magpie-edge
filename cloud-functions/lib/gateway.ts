@@ -813,7 +813,9 @@ export function upstreamURL(target: Target, protocol: Protocol): string | undefi
     case "responses":
       return `${base}/responses`;
     case "anthropic":
-      return `${base}/messages`;
+      // A vendor's Anthropic-compatible root may or may not carry the version
+      // (z.ai's is `…/api/anthropic`): the client always asks `<root>/v1/messages`.
+      return /\/v1$/.test(base) ? `${base}/messages` : `${base}/v1/messages`;
     case "gemini":
       return `${base}/models/${encodeURIComponent(target.model)}:generateContent`;
   }

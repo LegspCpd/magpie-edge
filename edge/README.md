@@ -264,6 +264,24 @@ one answers 401 or 429, rests *that key* rather than the whole provider — the
 next request starts on another. A credit or quota failure still rests the
 provider, because it is the account's.
 
+## A sign-in, imported once
+
+A vendor plugin in the desktop app opens the vendor's own page and signs in
+there — a password, a phone number and its code, a captcha. That page is a
+browser on your machine; a function has none, and it never asks for the code:
+the part this deployment keeps is what the sign-in *produced*.
+
+| What | How it arrives | Where it goes |
+| --- | --- | --- |
+| An API key (ZCode's z.ai key, Cursor, Grok, Qoder, Zed, WorkBuddy, Command Code) | `POST /api/accounts/import {vendor, key}` | that vendor's own origin, as `Authorization: Bearer` |
+| A browser cookie (Xiaomi MiMo and the like) | `POST /api/accounts/import {vendor, cookie}` | that vendor's own origin, as `Cookie` |
+| A refresh pair (Factory's WorkOS, Kiro's AWS SSO OIDC) | the same import, with `refreshToken` | renewed by the deployment before it expires |
+
+`GET /api/accounts` lists them masked — a credential is never handed back — and
+a vendor whose renewal fails is reported rather than silently served with a
+dead token. A vendor's Anthropic-compatible root without `/v1` (z.ai's
+`…/api/anthropic`) is asked `<root>/v1/messages`, as its own client does.
+
 ## A subscription plugin, served as a provider
 
 Each `@magpie-community/opencode-*-auth` plugin signs an account into a vendor's
