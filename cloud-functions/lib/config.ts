@@ -235,10 +235,12 @@ export function providersFromEnv(raw: string | undefined): Provider[] {
     const preset = presetByID(id);
     // `id=base|key|model,model`: the models a vendor the catalogue does not
     // know serves, since nothing else can name them.
-    const parts = rest.split("|");
-    const maybeBase = parts[0] ?? "";
-    const maybeKey = parts[1] ?? (rest.includes("|") ? "" : rest);
-    const named = (parts[2] ?? "").split(",").map((model) => model.trim()).filter((model) => model.length > 0);
+    const piped = rest.includes("|");
+    const parts = piped ? rest.split("|") : [];
+    // Without a pipe the whole of it is the key, as it always was.
+    const maybeBase = piped ? (parts[0] ?? "") : "";
+    const maybeKey = piped ? (parts[1] ?? "") : rest;
+    const named = (piped ? (parts[2] ?? "") : "").split(",").map((model) => model.trim()).filter((model) => model.length > 0);
     if (!preset) {
       // Unknown vendor: an OpenAI-compatible base and a key is all we can infer.
       const base = maybeBase.trim().replace(/\/+$/, "");
