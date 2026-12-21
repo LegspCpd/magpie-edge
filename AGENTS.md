@@ -9,9 +9,9 @@ TypeScript to run on EdgeOne Makers. The original Go implementation is
 
 - Every route is served by `cloud-functions/[[default]].ts`; the work lives in
   `cloud-functions/lib/`, one module per job.
-- `npm run check` is the whole check: `tsc --noEmit`, `vitest` (160 tests) and
+- `npm run check` is the whole check: `tsc --noEmit`, `vitest` (161 tests) and
   the build (which copies the official UI and bundles the function with guards).
-  CI runs it on Node 20 and 22 plus a contract job — about a minute.
+  CI runs it on Node 20 and 22, a contract job, and the platform's own build (a production install and `npm run build`) — about a minute.
 - There is no other test suite. The original's Go tests are not here.
 
 ## Rules that come from the original's own code standards
