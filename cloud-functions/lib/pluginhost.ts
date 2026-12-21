@@ -534,6 +534,8 @@ export async function pageReadRoute(env: Env, req: Request): Promise<Response> {
 export async function pageOptionsRoute(env: Env, req: Request): Promise<Response> {
   if (req.method === "GET") {
     const spec = new URL(req.url).searchParams.get("spec") ?? "";
+    // A read with no page named is a read of nothing kept, not a failure.
+    if (!spec) return json({});
     const page = await pageOf(env, spec);
     if (!page) return json({ error: `no page package ${spec} is served here` }, 404);
     const all = await optionsOf(env);

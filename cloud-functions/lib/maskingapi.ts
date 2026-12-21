@@ -97,6 +97,21 @@ export async function maskingRoute(action: string, req: Request, env: Env, isAdm
     case "records":
       return json({ records: [], limit: 0 });
 
+    // The page's own record of one request: this deployment keeps rules, not
+    // the bodies it replaced, so a record is an empty one and the page draws
+    // its "nothing kept here" state instead of an error.
+    case "record": {
+      const key = new URL(req.url).searchParams.get("key") ?? "";
+      return json({ key, at: 0, model: "", route: "", values: [], kept: false });
+    }
+    case "values":
+      return json({ values: {} });
+    case "value":
+      // One masked value, by its placeholder: nothing is kept to hand back.
+      return json({ value: "", kept: false });
+    case "sent":
+      return json({ body: "", kept: false });
+
     default:
       return json(
         { error: `${action}: the masking page's model files and its rules editor belong to a magpie running on a machine, so this deployment does not serve them` },

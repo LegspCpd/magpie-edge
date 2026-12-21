@@ -140,7 +140,12 @@ runs it.
 Locally, `npm run check` is the same minute: typecheck, static audit, tests,
 build. `npm run dev` then serves the deployment on `http://127.0.0.1:3426` the
 way the platform does — `edge/dist/public` in front, the function behind it —
-and `npm run verify` walks every switch this deployment offers over the API — each
+and `npm run apiaudit` asks the running deployment every one of the 454 paths the
+official UI's own scripts can call, and lists whatever is not answered with a
+real answer or the empty shape a page reads. It is the whole of the port's API
+surface in one number.
+
+`npm run verify` walks every switch this deployment offers over the API — each
 settings field, each built-in plugin, the masking switch and its effect, a
 middleware block, a subscription plugin's endpoint and its models, the page
 options, an agent's model, and the page files — and fails on any that does not

@@ -17,6 +17,7 @@
     "dev": "node edge/scripts/dev.mjs",
     "browse": "node edge/scripts/browse.mjs",
     "verify": "node edge/scripts/verify.mjs",
+    "apiaudit": "node edge/scripts/apiaudit.mjs",
     "settings": "node edge/scripts/settingscheck.mjs",
     "shots": "node edge/scripts/shots.mjs"
   },
