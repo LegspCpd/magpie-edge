@@ -65,7 +65,9 @@ describe("the official UI's API surface", () => {
       // A write-only route answers 501 to a GET by design: it is checked by
       // tests/ui.test.ts with its own method and body.
       if (writes.has(apiPath)) continue;
-      const status = await answers(apiPath);
+      // A prefix entry (`settings/*`) is checked at a path a page uses.
+      const probe = apiPath.endsWith("/*") ? `${apiPath.slice(0, -1)}theme` : apiPath;
+      const status = await answers(probe);
       if (status === 501) failures.push(`${apiPath} → 501`);
     }
     expect(failures).toEqual([]);
@@ -74,12 +76,15 @@ describe("the official UI's API surface", () => {
   it("reports how much of it this deployment covers", async () => {
     const wanted = uiPaths();
     const served = new Set(UI_SERVED);
-    const covered = wanted.filter((apiPath) => served.has(apiPath));
+    // An entry ending in `/*` covers every path under that prefix.
+    const prefixes = UI_SERVED.filter((entry) => entry.endsWith("/*")).map((entry) => entry.slice(0, -1));
+    const isServed = (apiPath: string): boolean => served.has(apiPath) || prefixes.some((prefix) => apiPath.startsWith(prefix));
+    const covered = wanted.filter(isServed);
     const report = {
       uiPaths: wanted.length,
       served: covered.length,
       percent: Number(((covered.length / wanted.length) * 100).toFixed(1)),
-      missing: wanted.filter((apiPath) => !served.has(apiPath)),
+      missing: wanted.filter((apiPath) => !isServed(apiPath)),
     };
     // Kept in the test's output so the number in edge/ROADMAP.md stays honest.
     console.log(`  UI coverage: ${report.served}/${report.uiPaths} (${report.percent}%)`);

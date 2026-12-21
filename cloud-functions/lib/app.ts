@@ -19,6 +19,7 @@ import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugin
 import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
 import { groupAction, groupsListRoute } from "./groupsapi.js";
 import { heatmapRoute, modelPriceRoute, usageAction } from "./usageapi.js";
+import { settingsAction } from "./settingsapi.js";
 import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -146,6 +147,12 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (req.method === "GET" && path === "/api/settings") {
     return settingsRoute(env);
+  }
+  // `settings/<name>`: one switch per endpoint, answered with the whole
+  // settings document, as the page assigns it.
+  const settingsField = /^\/api\/settings\/([a-z][a-z0-9-]*)$/.exec(path);
+  if (settingsField) {
+    return settingsAction(settingsField[1], req, env, isAdmin(env, caller));
   }
   if (req.method === "POST" && path === "/api/settings") {
     // Settings are global: masking, sharing and the rest are every caller's.

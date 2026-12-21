@@ -10,6 +10,7 @@ import { MemoryStore } from "../cloud-functions/lib/store.js";
 import { maskText, restoreText } from "../cloud-functions/lib/plugins.js";
 
 const KEY = "magpie-test";
+const ADMIN = "admin-token";
 
 function get(path: string, env: Record<string, string> = { MAGPIE_KEYS: KEY }): Promise<Response> {
   return handle({
@@ -220,5 +221,49 @@ describe("the Providers page's write side", () => {
     const allowed = await post("/api/provider/key", { id: "deepseek" }, { ...env, MAGPIE_ADMIN_TOKEN: KEY });
     const body = (await allowed.json()) as Record<string, any>;
     expect(body.key).toBe("sk-live-value");
+  });
+});
+
+describe("the Settings page's switches", () => {
+  function adminPost2(path: string, body: unknown, store: MemoryStore): Promise<Response> {
+    return handle({
+      request: new Request(`https://gw.example${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify(body),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+  }
+
+  it("answers a switch with the whole settings document, flat", async () => {
+    const store = new MemoryStore();
+    const res = await adminPost2("/api/settings/theme", { theme: "dark" }, store);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.theme).toBe("dark");
+    // Flat: the page assigns this to its prefs.
+    expect(body.settings).toBeUndefined();
+    expect(body.currency).toBe("usd");
+  });
+
+  it("keeps a switch this deployment cannot honour, and names it", async () => {
+    const store = new MemoryStore();
+    const res = await adminPost2("/api/settings/panel-shortcut", { panelShortcut: "alt+m" }, store);
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.panelShortcut).toBe("alt+m");
+    expect(body.unsupported).toContain("panelShortcut");
+
+    // A field it does honour is not listed, even after a machine-only one.
+    const after = await adminPost2("/api/settings/mask", { maskSecrets: true }, store);
+    const next = (await after.json()) as Record<string, any>;
+    expect(next.unsupported).not.toContain("maskSecrets");
+    expect(next.maskSecrets).toBe(true);
+  });
+
+  it("refuses a switch from a plain key", async () => {
+    const res = await post("/api/settings/theme", { theme: "light" }, { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN });
+    expect(res.status).toBe(403);
   });
 });
