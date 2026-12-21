@@ -55,8 +55,11 @@ describe("state", () => {
     const body = (await res.json()) as Record<string, any>;
     expect(res.status).toBe(200);
     expect(Array.isArray(body.agents)).toBe(true);
-    expect(body.gatewayMode).toBe(true);
-    expect(body.gatewayWhy).toContain("gateway only");
+    // The marketplace's agents are listed here, each with the models this
+    // deployment serves, so the window is not one with nothing beside it.
+    expect(body.agents.length).toBeGreaterThan(0);
+    expect(body.gatewayMode).toBe(false);
+    expect(body.gatewayWhy).toBe("");
     expect(body.served).toBeGreaterThan(0);
     expect(body.settings).toBeTypeOf("object");
     expect(body.fx).toBeTypeOf("object");

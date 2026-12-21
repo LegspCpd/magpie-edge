@@ -261,6 +261,23 @@ the account holds. So each plugin is a provider here:
 `{"package": "…", "remove": true}` takes one out. The eleven vendors with a
 bespoke adapter (`lib/vendors/`) keep it.
 
+## An agent plugin, served
+
+The market's thirty-three agent plugins wire an agent's own install to magpie
+and let you pick which of magpie's models it uses. The wiring is a file on your
+machine; the picking is a gateway's:
+
+- `GET /api/state` lists every agent (`agents[]`), each with the models this
+  deployment serves as the options of its model field — the Agents page draws
+  them;
+- `POST /api/agents/<id>` with `{"model": "provider/model"}` — or "magpie" for
+  the model the request names — is what that agent uses from then on;
+- a request carrying `x-magpie-agent: <id>` (or a gateway key whose agent is
+  that id) is routed to that model;
+- the row also carries the environment variable the agent reads
+  (`OPENAI_BASE_URL`, `OPENAI_API_BASE`, its own), so pointing it here is two
+  lines: that variable at `https://<this deployment>/v1`, and the model.
+
 ## A tool plugin, run
 
 Every tool plugin of the marketplace is a tool on the shared MCP server

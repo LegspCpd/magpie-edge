@@ -13,6 +13,7 @@ import type { GatewayKey, Group, Provider, Store } from "./types.js";
 import type { Settings } from "./settings.js";
 import { defaultSettings, saveSettings, settingsFromEnv } from "./settings.js";
 import { PRESETS } from "./presets.js";
+import { agentEntries, agentModelOf } from "./agentpack.js";
 
 export interface Catalog {
   providers: Provider[];
@@ -24,10 +25,35 @@ export interface Catalog {
 export async function stateRoute(env: { store: Store; vars: Record<string, string | undefined> }, catalog: Catalog, host: string): Promise<Response> {
   const settings = await loadSettings(env);
   const served = catalog.providers.filter((p) => p.enabled).reduce((sum, p) => sum + p.models.length, 0);
+  // The marketplace's agents, each with the model it is told to use here: the
+  // half of an agent plugin a deployment can do is the choosing, and the
+  // pointing (the address and the model line it copies into itself).
+  const known = await agentEntries(env as never);
+  const models = catalog.providers.filter((p) => p.enabled).flatMap((provider) => provider.models.map((model) => `${provider.id}/${model.id}`));
+  const agents = known.map((agent) => {
+    const chosen = agentModelOf(settings as unknown as Record<string, unknown>, agent.id);
+    return {
+      id: agent.id,
+      name: agent.name,
+      package: agent.package,
+      env: agent.env,
+      path: "",
+      note: "",
+      cliMissing: true,
+      cliRuns: {},
+      models: { listed: 0, files: [] },
+      fields: [
+        {
+          key: "model",
+          label: "Model",
+          value: chosen || "magpie",
+          options: [{ value: "magpie", label: "magpie" }, ...models.map((ref) => ({ value: ref, ref, label: ref }))],
+        },
+      ],
+    };
+  });
   return json({
-    // No agent is installed on a server: the UI's Agents, Sessions and Library
-    // pages have nothing to read here, and gateway mode hides them.
-    agents: [],
+    agents,
     clients: [],
     profiles: [],
     catalog: served > 0 ? "server" : "",
@@ -40,14 +66,17 @@ export async function stateRoute(env: { store: Store; vars: Record<string, strin
     // page reads `gatewayOther.running` the moment it is not null.
     gatewayOther: null,
     gatewayHeld: null,
-    gatewayMode: true,
+    // The marketplace's agents are listed now, and the sessions, library and
+    // artifacts pages are served from the ledger and the store: this is not a
+    // gateway with nothing beside it.
+    gatewayMode: false,
     fetching: false,
     configBlocked: "",
     cliBehind: "",
     recovered: [],
     keptToAgent: [],
     unlisted: [],
-    gatewayWhy: "this deployment serves a gateway only: there is no local machine for agents, sessions or the library",
+    gatewayWhy: "",
     optionLists: [],
     options: [],
   });

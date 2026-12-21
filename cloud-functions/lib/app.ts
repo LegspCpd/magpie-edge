@@ -67,6 +67,7 @@ const WRITE_PATHS = [
   "/api/artifacts",
   "/api/plugins/off",
   "/api/plugins/provider",
+  "/api/agents/",
 ];
 
 export interface AppContext {
@@ -121,6 +122,19 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "GET" && (path === "/favicon.ico" || path === "/apple-touch-icon.png" || path === "/favicon.png")) {
     // A browser asks for it before anything else; it is not the operator's.
     return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400" } });
+  }
+  // An agent plugin's choice: which of this deployment's models the agent uses.
+  const agentPick = /^\/api\/agents\/(?:connect\/)?([A-Za-z0-9._-]+)$/.exec(path);
+  if (agentPick && req.method === "POST") {
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: body.message }, body.status);
+    const input = (body.value ?? {}) as Record<string, unknown>;
+    const model = String(input["model"] ?? input["ref"] ?? input["value"] ?? "");
+    const doc = ((await env.store.get("settings.json").catch(() => ({}))) ?? {}) as Record<string, unknown>;
+    const agents = { ...((doc["agents"] ?? {}) as Record<string, unknown>) };
+    agents[agentPick[1]!] = { model };
+    await env.store.put("settings.json", { ...doc, agents });
+    return json({ ok: true, agent: agentPick[1], model });
   }
   if (req.method === "GET" && path === "/api/build") {
     // Which build answers: the capabilities below are the ones added since the

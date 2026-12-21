@@ -55,7 +55,11 @@ if (password) {
   await Promise.all([page.waitForNavigation({ waitUntil: "networkidle2" }), page.click('button[type="submit"]')]);
 }
 
-// Every view the sidebar offers, and the tabs inside the pages that have them.
+// The sidebar's own views, then the plugin pages it draws after its own
+// reads come back: a page that is not there yet is waited for, so a walked
+// run covers every tab the window ends up with.
+await page.waitForSelector("#nav button[data-view]", { timeout: 15000 }).catch(() => {});
+await new Promise((resolve) => setTimeout(resolve, 2500));
 const views = await page.$$eval("#nav button[data-view]", (buttons) => buttons.map((button) => button.dataset.view));
 const report = [];
 for (const view of ["", ...views]) {

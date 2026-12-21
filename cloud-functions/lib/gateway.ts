@@ -44,6 +44,7 @@ import {
   type PackConfig,
 } from "./middlewarepack.js";
 import { restoreText } from "./plugins.js";
+import { agentModelOf, agentOfRequest } from "./agentpack.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
 export interface Catalog {
@@ -170,8 +171,17 @@ export async function handleCompletion(
   if (settings && pack.memory && pack.memory.url) {
     const recalled = await recallMemory(env, pack, lastUserText(ir));
     if (recalled) {
-      ir = { ...ir, system: [...ir.system, `Recalled context:
-${recalled}`] };
+      ir = { ...ir, system: [...ir.system, ["Recalled context:", recalled].join(" ")] };
+      rewritten = true;
+    }
+  }
+
+  // An agent that was given a model here uses it: the store's row for that
+  // agent is what the request is routed by.
+  if (settings) {
+    const asked = agentModelOf(settings as unknown as Record<string, unknown>, agentOfRequest(caller.agent, req.headers.get("x-magpie-agent")));
+    if (asked && asked !== "magpie" && asked !== ir.model) {
+      ir = { ...ir, model: asked };
       rewritten = true;
     }
   }
