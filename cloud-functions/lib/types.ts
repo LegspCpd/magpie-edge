@@ -93,6 +93,8 @@ export interface GatewayKey {
   models?: string[];
   /** Requests per minute; 0 means unlimited. */
   maxRpm?: number;
+  /** This key may write providers, groups, keys and settings. */
+  admin?: boolean;
   /** Total requests allowed; 0 means unlimited. */
   maxRequests?: number;
   used?: number;

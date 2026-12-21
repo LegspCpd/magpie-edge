@@ -255,6 +255,8 @@ export const UI_SERVED: readonly string[] = [
   "provider/test",
   "accounts",
   "accounts/import",
+  "caller-keys",
+  "caller-keys/models",
 ];
 
 /** The paths in `UI_SERVED` that answer a POST rather than a GET. */

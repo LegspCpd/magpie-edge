@@ -16,6 +16,7 @@ import { recentRows, summarise } from "./usage.js";
 import { groupsRoute, modelsRoute, notOnServer, providersRoute, settingsRoute, settingsWrite, stateRoute } from "./ui.js";
 import { BUILTINS, pluginState } from "./plugins.js";
 import { deleteAccount, importAccount, listAccounts, maskedAccount, vendorPlugins } from "./vendors/accounts.js";
+import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
 import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
 import { loadSettings } from "./ui.js";
 import type { Env, GatewayKey, Group, Protocol, Provider } from "./types.js";
@@ -206,6 +207,18 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (req.method === "GET" && path === "/api/keys") {
     return json({ keys: catalog.keys.map(maskKey) });
+  }
+  // The Gateway page's key list and its actions (`caller-keys` in
+  // internal/gui/assets/plugins/gateway/keys.js).
+  if (req.method === "GET" && path === "/api/caller-keys") {
+    return keysRoute(env, catalog);
+  }
+  if (req.method === "GET" && path === "/api/caller-keys/models") {
+    return keyModelsRoute(catalog, catalog.providers, catalog.groups);
+  }
+  const callerKeyAction = /^\/api\/caller-keys\/([a-z-]+)$/.exec(path);
+  if (req.method === "POST" && callerKeyAction) {
+    return keyAction(callerKeyAction[1], req, env, catalog, isAdmin(env, caller));
   }
   if (req.method === "GET" && path === "/api/status") {
     return json({ version: VERSION, providers: catalog.providers.length, groups: catalog.groups.length, keys: catalog.keys.length });

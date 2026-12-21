@@ -18,12 +18,27 @@ import { UI_SERVED, UI_WRITE } from "../cloud-functions/lib/ui.js";
 
 const ASSETS = path.join(process.cwd(), "internal", "gui", "assets");
 
-/** Every `api("…")` the UI's scripts make, with `${…}` collapsed to `:x`. */
+/**
+ * Every `api("…")` the UI's scripts make, with `${…}` collapsed to `:x`.
+ *
+ * The pages are `internal/gui/assets/*.js` and, for a page a plugin draws
+ * (gateway, routing, usage, library, sessions, otel, redact, search), the
+ * scripts under `internal/gui/assets/plugins/<name>/`.
+ */
 function uiPaths(): string[] {
   const paths = new Set<string>();
-  const files = readdirSync(ASSETS).filter((name) => name.endsWith(".js"));
-  for (const name of files) {
-    const source = readFileSync(path.join(ASSETS, name), "utf8");
+  const files: string[] = readdirSync(ASSETS)
+    .filter((name) => name.endsWith(".js"))
+    .map((name) => path.join(ASSETS, name));
+  const plugins = path.join(ASSETS, "plugins");
+  for (const dir of readdirSync(plugins)) {
+    const inner = path.join(plugins, dir);
+    for (const name of readdirSync(inner)) {
+      if (name.endsWith(".js")) files.push(path.join(inner, name));
+    }
+  }
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
     for (const match of source.matchAll(/\bapi\(\s*["'`]([^"'`]{1,80})["'`]/g)) {
       const raw = match[1];
       if (raw.startsWith("/")) continue; // an absolute path is not the UI's API

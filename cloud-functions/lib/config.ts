@@ -50,7 +50,7 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
     providersFromStore(doc(storedProviders)),
   );
   const groups = mergeGroups(groupsFromEnv(env.vars["MAGPIE_GROUPS"]), groupsFromStore(doc(storedGroups)));
-  const keys = [...keysFromEnv(env.vars["MAGPIE_KEYS"]), ...storedKeys(doc(storedKeysDoc))];
+  const keys = mergeKeys(keysFromEnv(env.vars["MAGPIE_KEYS"]), storedKeys(doc(storedKeysDoc)));
   return { providers, groups, keys, unknown };
 }
 
@@ -182,6 +182,21 @@ export function groupsFromEnv(raw: string | undefined): Group[] {
       routing: normaliseRouting(routing as RoutingMode | undefined),
       stays: "auto",
     });
+  }
+  return out;
+}
+
+/**
+ * The keys the gateway accepts: the environment's, with a stored key of the
+ * same token replacing it — the stored one carries what the page set (a limit,
+ * an admin switch), and the environment cannot.
+ */
+function mergeKeys(base: GatewayKey[], over: GatewayKey[]): GatewayKey[] {
+  const out = [...base];
+  for (const key of over) {
+    const index = out.findIndex((existing) => existing.token === key.token);
+    if (index >= 0) out[index] = key;
+    else out.push(key);
   }
   return out;
 }

@@ -96,6 +96,7 @@ export function storedKeys(value: unknown): GatewayKey[] {
       models: Array.isArray(key.models) ? key.models : undefined,
       maxRpm: typeof key.maxRpm === "number" ? key.maxRpm : undefined,
       maxRequests: typeof key.maxRequests === "number" ? key.maxRequests : undefined,
+      admin: key.admin === true,
       used: typeof key.used === "number" ? key.used : 0,
       createdAt: key.createdAt,
     });
@@ -140,7 +141,7 @@ export function checkKey(
   if (match.maxRequests && (match.used ?? 0) >= match.maxRequests) {
     return { ok: false, status: 429, message: `that key has used its ${match.maxRequests} requests` };
   }
-  return { ok: true, caller: { token, agent: agent || match.agent || "", key: match, anonymous: false } };
+  return { ok: true, caller: { token, agent: agent || match.agent || "", key: match, anonymous: false, admin: match.admin === true } };
 }
 
 /** Whether a key may ask for a model ref; an empty list means every model. */
