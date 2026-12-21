@@ -245,11 +245,11 @@ const SECRET_PATTERNS: readonly RegExp[] = [
  * Replaces what looks like a secret with a placeholder the vendor will not
  * read as one, remembering it so the reply can be put back.
  *
- * Every match is found on the original text in one pass — the operator's own
- * rules (longest first) and the built-in patterns together — so a rule can
- * never split a token a pattern would have caught (`live` inside
- * `sk-live-…`), and a placeholder is never re-scanned. A match the operator
- * allowed goes through as it is.
+ * The operator's rules and the built-in patterns both run over the original
+ * text, and at each position the longer match wins — a rule may start with a
+ * pattern's prefix (`sk-proj-…`) and run past it, and a pattern may cover a
+ * rule's word (`live` inside `sk-live-…`). Neither can truncate the other, and
+ * a placeholder is never re-scanned.
  */
 export function maskText(
   text: string,
@@ -257,27 +257,46 @@ export function maskText(
   allow: readonly string[] = [],
   rules: readonly string[] = [],
 ): string {
-  // The built-in patterns come first: an alternation takes the first
-  // alternative that matches at a position, and a rule matching the start of
-  // a token (`sk-live`) must not win over the pattern that would have caught
-  // the whole of it. The rules follow, longest first.
-  const sources = [
-    ...SECRET_PATTERNS.map((pattern) => pattern.source),
-    ...rules
-      .map((rule) => rule.trim())
-      .filter((rule) => rule.length > 0)
-      .sort((a, b) => b.length - a.length)
-      .map(escapeRegExp),
-  ];
-  if (sources.length === 0) return text;
-  const combined = new RegExp(sources.join("|"), "gi");
-  return text.replace(combined, (match) => {
-    if (allowed(match, allow)) return match;
-    for (const [placeholder, value] of masks) if (value === match) return placeholder;
-    const placeholder = `«magpie:${masks.size + 1}»`;
-    masks.set(placeholder, match);
-    return placeholder;
-  });
+  const words = [...rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0).sort((a, b) => b.length - a.length)];
+  const expressions: RegExp[] = [];
+  for (const pattern of SECRET_PATTERNS) expressions.push(new RegExp(pattern.source, "gi"));
+  if (words.length > 0) expressions.push(new RegExp(words.map(escapeRegExp).join("|"), "gi"));
+
+  interface Hit {
+    start: number;
+    end: number;
+  }
+  const hits: Hit[] = [];
+  for (const expression of expressions) {
+    expression.lastIndex = 0;
+    for (let match = expression.exec(text); match !== null; match = expression.exec(text)) {
+      if (match[0].length === 0) expression.lastIndex += 1;
+      else hits.push({ start: match.index, end: match.index + match[0].length });
+    }
+  }
+  // Left to right, the longest match at a start wins; a match inside one
+  // already taken is dropped.
+  hits.sort((a, b) => a.start - b.start || b.end - a.end);
+
+  let out = "";
+  let at = 0;
+  for (const hit of hits) {
+    if (hit.start < at) continue;
+    const match = text.slice(hit.start, hit.end);
+    out += text.slice(at, hit.start);
+    if (allowed(match, allow)) {
+      out += match;
+    } else {
+      let placeholder = [...masks.entries()].find(([, value]) => value === match)?.[0];
+      if (!placeholder) {
+        placeholder = `«magpie:${masks.size + 1}»`;
+        masks.set(placeholder, match);
+      }
+      out += placeholder;
+    }
+    at = hit.end;
+  }
+  return out + text.slice(at);
 }
 
 function escapeRegExp(word: string): string {

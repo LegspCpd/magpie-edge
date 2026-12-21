@@ -365,3 +365,39 @@ describe("a renewal on the request path", () => {
     expect(seen.some((url) => url.includes("workos.com"))).toBe(false);
   });
 });
+
+describe("settings that cannot be read", () => {
+  it("renews nothing at all until the switches are known", async () => {
+    const store = new MemoryStore();
+    const now = Date.now();
+    await importAccount(store, { vendor: "factory", key: "old", refreshToken: "r1", expiresAt: now - 1000 }, now);
+    const realGet = store.get.bind(store);
+    store.get = async (name: string) => {
+      if (name === "settings.json") throw new Error("unreadable");
+      return realGet(name);
+    };
+
+    const seen: string[] = [];
+    const upstream = (async (input: string | URL | Request) => {
+      seen.push(String(input));
+      return new Response(JSON.stringify({ id: "c", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    // A completion for another model: the expired sign-in is not renewed
+    // while the switches are unknown, so no vendor endpoint is called.
+    await handle({
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store,
+      upstream,
+    });
+    expect(seen.some((url) => url.includes("workos.com") || url.includes("token"))).toBe(false);
+  });
+});

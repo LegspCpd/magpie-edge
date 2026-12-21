@@ -32,6 +32,8 @@ export interface Catalog {
   keys: GatewayKey[];
   /** The vendor plugins the operator switched off, for the renewal path. */
   pluginsOff?: Record<string, boolean>;
+  /** False when that map could not be read. */
+  pluginsOffKnown?: boolean;
 }
 
 export interface Caller {
@@ -72,7 +74,12 @@ export async function handleCompletion(
   // A sign-in about to expire is renewed here, on the path that uses it — and
   // before the model is resolved, so the candidate carries the new token
   // rather than the one the vendor just refused.
-  const refreshed = await refreshAccounts(env.store, env, catalog.pluginsOff ?? {}).catch(() => ({ saved: 0, errors: [] as string[] }));
+  // An unreadable settings file leaves the switches unknown, and an unknown
+  // switch is never "nothing is off": no sign-in is renewed until it is read.
+  const refreshed =
+    catalog.pluginsOffKnown === false
+      ? { saved: 0, errors: [] as string[] }
+      : await refreshAccounts(env.store, env, catalog.pluginsOff ?? {}).catch(() => ({ saved: 0, errors: [] as string[] }));
   if (refreshed.saved > 0) {
     const again = await import("./config.js").then((module) => module.loadCatalog(env)).catch(() => undefined);
     if (again) catalog = again;

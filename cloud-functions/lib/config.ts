@@ -31,6 +31,8 @@ export interface Catalog {
   accountProviders?: string[];
   /** The vendor plugins the operator switched off. */
   pluginsOff?: Record<string, boolean>;
+  /** False when settings.json could not be read: the map above says nothing. */
+  pluginsOffKnown?: boolean;
   /** The providers the store holds: the only ones a write may change. */
   storedProviders?: Provider[];
   /**
@@ -100,6 +102,7 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
     storedProviders: fromStore,
     accountProviders: providersOfAccounts(live).map((provider) => provider.id),
     pluginsOff: off,
+    pluginsOffKnown: settingsKnown,
     unknown,
   };
 }

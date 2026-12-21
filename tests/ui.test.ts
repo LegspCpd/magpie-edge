@@ -747,3 +747,18 @@ describe("a rule that matches the start of a token", () => {
     expect(email).not.toContain("example.com");
   });
 });
+
+describe("a rule that runs past a pattern", () => {
+  it("masks the whole of it, not the part the pattern reached", () => {
+    const masks = new Map<string, string>();
+    const out = maskText("key sk-proj-abc/def+ghi here", masks, [], ["sk-proj-abc/def+ghi"]);
+    expect(out).not.toContain("def+ghi");
+    expect(out).toBe("key «magpie:1» here");
+  });
+
+  it("keeps a pattern's longer match when a rule starts inside it", () => {
+    const masks = new Map<string, string>();
+    const out = maskText("key sk-live-abcdef123456 here", masks, [], ["live"]);
+    expect(out).toBe("key «magpie:1» here");
+  });
+});

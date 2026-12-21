@@ -179,6 +179,40 @@ export async function groupAction(action: string, req: Request, store: Store, po
     }
     case "found":
       return json({ groups: await foundGroups(pool.providers), jsRoutings: [] });
+    case "import": {
+      // A group pasted in, as the editor's Import does: the body holds the
+      // group, and it is saved under its own id.
+      if (!isAdmin) return json({ error: "only an admin token may import a group" }, 403);
+      const incoming = (input.group ?? input) as Record<string, unknown>;
+      const importID = typeof incoming.id === "string" ? incoming.id : "";
+      const importMembers = membersOf(incoming.members);
+      if (!importID || importMembers.length === 0) return json({ error: "an imported group needs an id and members" }, 400);
+      if (!(await rememberDeleted(store, importID, true))) {
+        return json({ error: "the list of removed groups could not be read, so nothing was imported: try again" }, 503);
+      }
+      const saved: Group = {
+        id: importID,
+        name: typeof incoming.name === "string" ? incoming.name : importID,
+        members: importMembers,
+        routing: modeOf(incoming.routing),
+        stays: staysOf(incoming.stays),
+      };
+      const next = [...groups.filter((group) => group.id !== importID), saved];
+      await store.put("groups.json", next);
+      return json({ ...groupsJSON({ groups: [...pool.groups.filter((group) => group.id !== importID), saved], providers: pool.providers }), imported: saved.id });
+    }
+    case "like": {
+      // A new group that starts as a copy of another one.
+      if (!isAdmin) return json({ error: "only an admin token may copy a group" }, 403);
+      const source = pool.groups.find((group) => group.id === id);
+      if (!source) return json({ error: `no group ${id}` }, 404);
+      const name = typeof input.name === "string" && input.name ? input.name : `${source.name ?? source.id} copy`;
+      const copyID = `${source.id}-copy-${Math.random().toString(36).slice(2, 6)}`;
+      const copy: Group = { ...source, id: copyID, name, pick: undefined };
+      const next = [...groups, copy];
+      await store.put("groups.json", next);
+      return json(groupsJSON({ groups: [...pool.groups, copy], providers: pool.providers }));
+    }
     case "defaults": {
       // The editor's own lists: the routings a group may be set to, and how
       // long a conversation stays on the member that answered it.

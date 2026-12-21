@@ -278,3 +278,24 @@ describe("the group editor's lists", () => {
     expect(((await first.json()) as Record<string, any>).first).toBe("deepseek/deepseek-v4-pro");
   });
 });
+
+describe("importing and copying a group", () => {
+  it("saves a pasted group and copies an existing one", async () => {
+    const store = new MemoryStore();
+    const imported = await post(
+      "/api/groups/import",
+      { group: { id: "pasted", name: "Pasted", members: ["deepseek/deepseek-v4-pro"], routing: "rotate" } },
+      store,
+    );
+    expect(imported.status).toBe(200);
+    expect(((await imported.json()) as Record<string, any>).imported).toBe("pasted");
+
+    const liked = await post("/api/groups/like", { id: "pasted", name: "Pasted again" }, store);
+    const body = (await liked.json()) as Record<string, any>;
+    expect(body.groups.some((group: { name: string }) => group.name === "Pasted again")).toBe(true);
+    // The copy keeps the members and the routing of its source.
+    const copy = body.groups.find((group: { name: string }) => group.name === "Pasted again");
+    expect(copy.members).toEqual(["deepseek/deepseek-v4-pro"]);
+    expect(copy.routing).toBe("rotate");
+  });
+});
