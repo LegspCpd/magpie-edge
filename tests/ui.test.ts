@@ -12,6 +12,21 @@ import { maskText, restoreText } from "../cloud-functions/lib/plugins.js";
 const KEY = "magpie-test";
 const ADMIN = "admin-token";
 
+// The id a token is drawn under, as the gateway derives it.
+function keyIDFor(token: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < token.length; i += 1) {
+    hash ^= token.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  let hash2 = 0x84222325;
+  for (let i = token.length - 1; i >= 0; i -= 1) {
+    hash2 ^= token.charCodeAt(i);
+    hash2 = Math.imul(hash2, 0x01000193) >>> 0;
+  }
+  return `k_${hash.toString(16).padStart(8, "0")}${hash2.toString(16).padStart(8, "0")}`;
+}
+
 function get(path: string, env: Record<string, string> = { MAGPIE_KEYS: KEY }): Promise<Response> {
   return handle({
     request: new Request(`https://gw.example${path}`, { headers: { authorization: `Bearer ${KEY}` } }),
@@ -138,11 +153,11 @@ describe("plugins", () => {
 
 describe("paths this deployment does not serve", () => {
   it("says so in the UI's own error shape", async () => {
-    const res = await get("/api/plugins/npm?names=a");
+    const res = await get("/api/community/signin");
     expect(res.status).toBe(501);
     const body = (await res.json()) as Record<string, any>;
     expect(body.code).toBe("not_on_server");
-    expect(body.error).toContain("plugins/npm");
+    expect(body.error).toContain("community/signin");
   });
 
   it("answers a machine page's read with an empty shape, not an error", async () => {
@@ -536,5 +551,78 @@ describe("a provider the environment or an account holds", () => {
     expect(mine.status).toBe(200);
     const savedMine = ((await store.get("providers.json")) ?? []) as Record<string, any>[];
     expect(savedMine.some((provider) => provider.id === "openrouter")).toBe(true);
+  });
+});
+
+describe("a key written before the admin switch existed, and read-only POSTs", () => {
+  it("may still write with no admin token", async () => {
+    const store = new MemoryStore();
+    await store.put("keys.json", [{ id: "k_1", token: "legacy-key", enabled: true, used: 0 }]);
+    const res = await handle({
+      request: new Request("https://gw.example/api/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer legacy-key" },
+        body: JSON.stringify({ id: "x", key: "y" }),
+      }),
+      env: { MAGPIE_KEYS: "legacy-key" },
+      store,
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("copies a secret and previews masking with no store bound", async () => {
+    const store = new MemoryStore();
+    (store as { persistent?: boolean }).persistent = false;
+    const copy = await handle({
+      request: new Request("https://gw.example/api/caller-keys/copy-key", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id: keyIDFor(KEY) }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(copy.status).toBe(200);
+
+    const preview = await handle({
+      request: new Request("https://gw.example/api/masking/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ text: "sk-live-abcdef123456" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(preview.status).toBe(200);
+  });
+});
+
+describe("where a refused provider came from", () => {
+  it("names the environment for one of its own, and an account for an imported one", async () => {
+    const store = new MemoryStore();
+    const env = { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-env" };
+    const fromEnv = await handle({
+      request: new Request("https://gw.example/api/provider/save", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id: "deepseek", name: "x" }),
+      }),
+      env,
+      store,
+    });
+    expect(((await fromEnv.json()) as Record<string, any>).error).toContain("MAGPIE_PROVIDERS");
+
+    await store.put("accounts/index.json", ["accounts/grok/a.json"]);
+    await store.put("accounts/grok/a.json", { id: "a", vendor: "grok", kind: "token", key: "tok", importedAt: 1 });
+    const fromAccount = await handle({
+      request: new Request("https://gw.example/api/provider/save", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id: "grok", name: "x" }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(((await fromAccount.json()) as Record<string, any>).error).toContain("imported account");
   });
 });

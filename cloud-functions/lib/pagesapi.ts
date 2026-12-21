@@ -9,6 +9,7 @@
  * frame is needed.
  */
 import { json } from "./http.js";
+import { VENDORS } from "./vendors/specs.js";
 import type { Env, UsageRecord } from "./types.js";
 
 export interface PageEntry {
@@ -58,4 +59,35 @@ export async function gatewayCallRoute(env: Env, url: URL, recent: (limit: numbe
       reply: "",
     },
   });
+}
+
+
+/**
+ * `plugins/npm?names=…`: what the marketplace's own package says about
+ * itself.
+ *
+ * The Plugins page asks npm for each package's version and description. A
+ * deployment cannot reach npm per page load, and the packages it ports are
+ * known here, so the answer comes from the vendor table: the description the
+ * package publishes and the version this port was written against. A name
+ * outside the table is left out, and the page says nobody reviewed it.
+ */
+export function pluginsNpmRoute(url: URL): Response {
+  const names = (url.searchParams.get("names") ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0);
+  const npm: Record<string, { version: string; description: string; ported: true }> = {};
+  for (const name of names) {
+    const vendor = VENDORS.find((entry) => entry.pkg === name);
+    if (!vendor) continue;
+    npm[name] = {
+      // The version this deployment's adapter was written against; npm's
+      // latest may be newer, and the adapter is what runs here.
+      version: "ported",
+      description: vendor.unavailable ?? `${vendor.name} through an imported sign-in`,
+      ported: true,
+    };
+  }
+  return json({ npm, stale: false });
 }

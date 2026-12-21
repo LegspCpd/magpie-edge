@@ -20,6 +20,8 @@ export interface ProviderPool {
   providers: Provider[];
   /** The providers the store holds: the only ones a write may change. */
   storedProviders?: Provider[];
+  /** Where a provider came from, for a refusal that names it. */
+  sourceOf?: (id: string) => string | undefined;
 }
 
 const TEST_TIMEOUT_MS = 15_000;
@@ -59,13 +61,10 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
   if (elsewhere) {
     // An environment provider, or an imported account: its key is not this
     // route's to copy into the store, and a copy would outlive the variable
-    // or the account it came from.
-    return json(
-      {
-        error: `provider ${id} comes from ${pool.providers.find((provider) => provider.id === id)?.key === undefined ? "an imported account" : "MAGPIE_PROVIDERS"}: change it there rather than saving a copy here`,
-      },
-      409,
-    );
+    // or the account it came from. Which one is said by where it came from,
+    // never by whether it happens to carry a key.
+    const from = pool.sourceOf?.(id) ?? "outside the store";
+    return json({ error: `provider ${id} comes from ${from}: change it there rather than saving a copy here` }, 409);
   }
   const existing = pool.providers.find((provider) => provider.id === id);
   const preset = presetByID(typeof input.preset === "string" ? input.preset : id);
@@ -111,7 +110,7 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
   const others = stored.filter((provider) => provider.id !== id);
   const saved = [...others, next];
   await env.store.put("providers.json", saved);
-  await forget(env, id, true);
+  void forget(env, id, true);
   // The page assigns the answer to its list and draws it, so a write answers
   // with the list itself (`providers.providers` in app.js).
   return json({ providers: saved.map((provider) => providerCard(provider, isAdmin)) });
@@ -125,7 +124,9 @@ async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean
   await env.store.put("providers.json", next);
   // An environment or account provider comes back on the next load unless the
   // store remembers that it was removed.
-  await forget(env, id, false);
+  if (!(await forget(env, id, false))) {
+    return json({ error: "the list of removed providers could not be read, so nothing was deleted: try again" }, 503);
+  }
   return json({ providers: pool.providers.filter((provider) => provider.id !== id).map((provider) => providerCard(provider, isAdmin)) });
 }
 
@@ -295,12 +296,21 @@ export async function revealKey(req: Request, env: Env, pool: ProviderPool, isAd
  * Remembers that a provider was removed (`keep` false) or just saved here
  * (`keep` true, which clears a removal).
  */
-async function forget(env: Env, id: string, keep: boolean): Promise<void> {
-  const raw = await env.store.get("providers.deleted.json").catch(() => undefined);
-  const ids = new Set(Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : []);
-  if (keep) ids.delete(id);
-  else ids.add(id);
-  await env.store.put("providers.deleted.json", [...ids]);
+async function forget(env: Env, id: string, keep: boolean): Promise<boolean> {
+  // A list that cannot be read is unknown, never empty: writing over it would
+  // bring back every provider removed before.
+  let ids: string[];
+  try {
+    const raw = await env.store.get("providers.deleted.json");
+    ids = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : [];
+  } catch {
+    return false;
+  }
+  const next = new Set(ids);
+  if (keep) next.delete(id);
+  else next.add(id);
+  await env.store.put("providers.deleted.json", [...next]);
+  return true;
 }
 
 /** The order the page dragged to: a list of ids, never a copy of the providers. */

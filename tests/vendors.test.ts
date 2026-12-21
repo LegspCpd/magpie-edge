@@ -194,3 +194,22 @@ describe("keeping an imported sign-in alive", () => {
     expect(result.errors.join(" ")).toContain("import it again");
   });
 });
+
+describe("the marketplace's package info", () => {
+  it("answers what the Plugins page asks npm for", async () => {
+    const res = await handle({
+      request: new Request("https://gw.example/api/plugins/npm?names=@magpie-community/opencode-grok-auth,npm:left-pad", {
+        headers: { authorization: `Bearer ${KEY}` },
+      }),
+      env: { MAGPIE_KEYS: KEY },
+      store: new MemoryStore(),
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(res.status).toBe(200);
+    expect(body.npm["@magpie-community/opencode-grok-auth"]).toBeDefined();
+    expect(body.npm["@magpie-community/opencode-grok-auth"].description).toContain("Grok");
+    // A package this deployment does not port is left out, so the page can
+    // say nobody reviewed it.
+    expect(body.npm["npm:left-pad"]).toBeUndefined();
+  });
+});

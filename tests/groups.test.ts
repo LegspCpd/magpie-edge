@@ -208,3 +208,30 @@ describe("a group and a price the environment holds", () => {
     expect(body.days[0].cost).toBeCloseTo(100, 5);
   });
 });
+
+describe("a deletion and the record of it", () => {
+  it("lets a group be made again under an id that was deleted", async () => {
+    const store = new MemoryStore();
+    await post("/api/groups/save", { id: "opus", members: ["deepseek/deepseek-v4-pro"] }, store);
+    await post("/api/groups/delete", { id: "opus" }, store);
+    const again = await post("/api/groups/save", { id: "opus", members: ["moonshot/kimi-k2.5"] }, store);
+    expect(again.status).toBe(200);
+
+    // The next load still has it: the tombstone was cleared by the save.
+    const listed = await call("/api/groups", {}, store, ADMIN);
+    const body = (await listed.json()) as Record<string, any>;
+    expect(body.groups.map((group: { id: string }) => group.id)).toContain("opus");
+  });
+
+  it("refuses a delete when the list of removed groups cannot be read", async () => {
+    const store = new MemoryStore();
+    await post("/api/groups/save", { id: "g", members: ["deepseek/deepseek-v4-pro"] }, store);
+    const realGet = store.get.bind(store);
+    store.get = async (name: string) => {
+      if (name === "groups.deleted.json") throw new Error("blob unavailable");
+      return realGet(name);
+    };
+    const res = await post("/api/groups/delete", { id: "g" }, store);
+    expect(res.status).toBe(503);
+  });
+});

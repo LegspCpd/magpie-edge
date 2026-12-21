@@ -20,7 +20,7 @@ import { keyAction, keyModelsRoute, keysRoute } from "./callerkeys.js";
 import { groupAction, groupsListRoute } from "./groupsapi.js";
 import { heatmapRoute, modelPriceRoute, usageAction } from "./usageapi.js";
 import { settingsAction } from "./settingsapi.js";
-import { gatewayCallRoute, pluginPagesRoute } from "./pagesapi.js";
+import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
 import { arrange, listModels, providerAction, revealKey } from "./providerapi.js";
@@ -97,8 +97,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
 
   const catalog = await loadCatalog(env);
   // A read is answered from the instance's own memory; only a write needs a
-  // store that keeps it.
-  const writes = req.method !== "GET" && req.method !== "HEAD" && WRITE_PATHS.some((prefix) => path.startsWith(prefix));
+  // store that keeps it. Two POSTs read and never write (a key's secret, a
+  // masking preview), and they answer as before.
+  const readOnlyPost = path === "/api/caller-keys/copy-key" || path === "/api/masking/preview";
+  const writes =
+    req.method !== "GET" && req.method !== "HEAD" && !readOnlyPost && WRITE_PATHS.some((prefix) => path.startsWith(prefix));
   if (env.store.persistent === false && writes) {
     return json(
       {
@@ -203,6 +206,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       ],
     });
   }
+  if (req.method === "GET" && path === "/api/plugins/npm") {
+    return pluginsNpmRoute(url);
+  }
   if (req.method === "GET" && path === "/api/plugin-pages") {
     return pluginPagesRoute();
   }
@@ -297,13 +303,25 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // (`provider/save`, `provider/delete`, `provider/test`, in app.js), and the
   // Go app serves them through one dispatch; both spellings land here.
   const providerActionPath = /^\/api\/provider(?:\/(save|delete|test|detect|move))?$/.exec(path);
+  const pool = {
+    ...catalog,
+    sourceOf: (id: string): string | undefined => {
+      const named = (env.vars["MAGPIE_PROVIDERS"] ?? "")
+        .split(",")
+        .map((entry) => entry.split("=")[0]?.trim())
+        .filter(Boolean);
+      if (named.includes(id)) return "MAGPIE_PROVIDERS";
+      if (catalog.providers.some((provider) => provider.id === id)) return "an imported account";
+      return undefined;
+    },
+  };
   if (req.method === "POST" && providerActionPath) {
     const action = providerActionPath[1];
-    if (!action) return providerAction(req, env, caller, catalog, isAdmin(env, caller));
+    if (!action) return providerAction(req, env, caller, pool, isAdmin(env, caller));
     const body = await readJson(req);
     if (!body.ok) return json({ error: { message: body.message } }, body.status);
     const withAction = { ...(body.value as Record<string, unknown>), action };
-    return providerAction(jsonRequest(req, withAction), env, caller, catalog, isAdmin(env, caller));
+    return providerAction(jsonRequest(req, withAction), env, caller, pool, isAdmin(env, caller));
   }
   if (req.method === "POST" && path === "/api/provider/models") {
     return listModels(req, env, catalog);

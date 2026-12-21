@@ -83,7 +83,7 @@ Environment variables (EdgeOne → project → environment variables):
 | `MAGPIE_KEYS` | `magpie,sk-live-1:work:claude` | Tokens allowed in. `token`, or `token:name:agent`. |
 | `MAGPIE_PROVIDERS` | `deepseek=sk-…,moonshot=api.moonshot.cn/v1\|sk-…` | Preset and key; an optional `base\|` before the key for a non-default address. |
 | `MAGPIE_GROUPS` | `opus=anthropic/claude-opus-4-9,openrouter/anthropic/claude-sonnet-4.9\|smart` | Groups separated by `;`, members by `,`, the mode after `\|`. |
-| `MAGPIE_ADMIN_TOKEN` | `adm-…` | The only token that may write providers, groups and keys. Without it, any configured key may. |
+| `MAGPIE_ADMIN_TOKEN` | `adm-…` | The only token that may write providers, groups, keys and settings. Without it, a configured key may unless its own admin switch is off (the Gateway page's per-key switch); a key that carries no switch may. |
 | `MAGPIE_ALLOW_ANONYMOUS` | `1` | Serve callers with no key. **Only** for a gateway you keep private: the deployment is on the public internet. |
 | `MAGPIE_SETTINGS` | `{"theme":"dark","maskSecrets":true}` | Settings fields, as `settings.json` would hold them; a saved `settings.json` wins over this, and this wins over defaults. |
 

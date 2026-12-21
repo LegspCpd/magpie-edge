@@ -117,7 +117,9 @@ export function storedKeys(value: unknown): GatewayKey[] {
       models: Array.isArray(key.models) ? key.models : undefined,
       maxRpm: typeof key.maxRpm === "number" ? key.maxRpm : undefined,
       maxRequests: typeof key.maxRequests === "number" ? key.maxRequests : undefined,
-      admin: key.admin === true,
+      // Undefined when the record carries no flag: a key written before the
+      // switch existed is not one the operator switched off.
+      admin: typeof key.admin === "boolean" ? key.admin : undefined,
       used: typeof key.used === "number" ? key.used : 0,
       createdAt: key.createdAt,
     });

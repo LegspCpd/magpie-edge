@@ -271,6 +271,7 @@ export const UI_SERVED: readonly string[] = [
   "plugins/builtin",
   "plugins/agents",
   "plugin-pages",
+  "plugins/npm",
   "gateway/call",
   "masking/allow",
   "masking/clear",

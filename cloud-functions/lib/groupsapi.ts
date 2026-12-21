@@ -106,6 +106,9 @@ export async function groupAction(action: string, req: Request, store: Store, po
       };
       const next = [...groups.filter((group) => group.id !== id), saved];
       await store.put("groups.json", next);
+      // A group made under an id the operator deleted before is a new group:
+      // the tombstone would otherwise drop it on the next load.
+      await rememberDeleted(store, id, true);
       return json(groupsJSON({ groups: next, providers: pool.providers }));
     }
     case "delete": {
@@ -115,7 +118,9 @@ export async function groupAction(action: string, req: Request, store: Store, po
       await store.put("groups.json", next);
       // A group MAGPIE_GROUPS names comes back on the next load unless the
       // store remembers that it was removed.
-      await rememberDeleted(store, id);
+      if (!(await rememberDeleted(store, id))) {
+        return json({ error: "the list of removed groups could not be read, so nothing was deleted: try again" }, 503);
+      }
       return json(groupsJSON({ groups: pool.groups.filter((group) => group.id !== id), providers: pool.providers }));
     }
     case "pick": {
@@ -199,10 +204,27 @@ export async function groupAction(action: string, req: Request, store: Store, po
   }
 }
 
-async function rememberDeleted(store: Store, id: string): Promise<void> {
-  const raw = await store.get("groups.deleted.json").catch(() => undefined);
-  const ids = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : [];
-  if (!ids.includes(id)) await store.put("groups.deleted.json", [...ids, id]);
+/**
+ * Records (or, with `keep`, clears) a group's removal. A list that cannot be
+ * read is unknown: writing over it would resurrect every earlier removal, so
+ * the write is refused instead.
+ */
+async function rememberDeleted(store: Store, id: string, keep = false): Promise<boolean> {
+  let ids: string[];
+  try {
+    const raw = await store.get("groups.deleted.json");
+    ids = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : [];
+  } catch {
+    return false;
+  }
+  if (keep) {
+    if (!ids.includes(id)) return true;
+    await store.put("groups.deleted.json", ids.filter((value) => value !== id));
+    return true;
+  }
+  if (ids.includes(id)) return true;
+  await store.put("groups.deleted.json", [...ids, id]);
+  return true;
 }
 
 function membersOf(value: unknown): string[] {
