@@ -264,3 +264,17 @@ describe("the Usage page's request table", () => {
 function res_status(res: Response): number {
   return res.status;
 }
+
+describe("the group editor's lists", () => {
+  it("answers the routings and the stays, and which member is first", async () => {
+    const store = new MemoryStore();
+    const defaults = await post("/api/groups/defaults", {}, store);
+    const body = (await defaults.json()) as Record<string, any>;
+    expect(body.routings.some((routing: { id: string }) => routing.id === "smart")).toBe(true);
+    expect(body.stays.some((stay: { id: string }) => stay.id === "session")).toBe(true);
+
+    await post("/api/groups/save", { id: "g", members: ["deepseek/deepseek-v4-pro", "moonshot/kimi-k2.5"] }, store);
+    const first = await post("/api/groups/first", { id: "g" }, store);
+    expect(((await first.json()) as Record<string, any>).first).toBe("deepseek/deepseek-v4-pro");
+  });
+});

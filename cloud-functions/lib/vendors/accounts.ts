@@ -132,7 +132,7 @@ export function providerOf(vendor: VendorSpec, account: Account): Provider {
  * endpoint gave back. An account that could not be renewed is left as it is
  * (it fails at the vendor, which says why) — never dropped.
  */
-export async function refreshAccounts(store: Store, env: Env): Promise<{ saved: number; errors: string[] }> {
+export async function refreshAccounts(store: Store, env: Env, off: Record<string, boolean> = {}): Promise<{ saved: number; errors: string[] }> {
   const accounts = await listAccounts(store);
   // No sign-in, no read and no write: this runs on every completion.
   if (!accounts.some((account) => needsRefresh(account, env.now()))) return { saved: 0, errors: [] };
@@ -141,6 +141,9 @@ export async function refreshAccounts(store: Store, env: Env): Promise<{ saved: 
   let saved = 0;
   const errors: string[] = [];
   for (const account of accounts) {
+    // A vendor the operator switched off is not asked for a token: the switch
+    // stops the vendor calls, not only the routing.
+    if (off[account.vendor] === true) continue;
     if (!needsRefresh(account, env.now())) continue;
     const key = `${account.vendor}/${account.id}`;
     if ((backoff[key] ?? 0) > env.now()) continue;

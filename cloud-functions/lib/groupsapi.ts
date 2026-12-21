@@ -177,28 +177,40 @@ export async function groupAction(action: string, req: Request, store: Store, po
       const rows = await historyOf(store);
       return json({ rows: rows.filter((row) => typeof row.model === "string"), jsRoutings: [] });
     }
-    case "found": {
-      // Models several providers serve under the same id are a group magpie
-      // finds; here they are reported, never saved, as the Go app does.
-      const counts = new Map<string, string[]>();
-      for (const provider of pool.providers) {
-        if (!provider.enabled) continue;
-        for (const model of provider.models) {
-          const providers = counts.get(model.id) ?? [];
-          providers.push(provider.id);
-          counts.set(model.id, providers);
-        }
-      }
-      const found = [...counts.entries()]
-        .filter(([, providers]) => providers.length > 1)
-        .map(([model, providers]) => ({
-          id: `auto/${model}`,
-          name: model,
-          auto: true,
-          members: providers.map((provider) => `${provider}/${model}`),
-          routing: "smart",
-          memberInfo: providers.map((provider) => ({ id: `${provider}/${model}`, name: model, provider, icon: provider })),
-        }));
+    case "found":
+      return json({ groups: await foundGroups(pool.providers), jsRoutings: [] });
+    case "defaults": {
+      // The editor's own lists: the routings a group may be set to, and how
+      // long a conversation stays on the member that answered it.
+      return json({
+        routings: [
+          { id: "smart", name: "Smart" },
+          { id: "order", name: "In order" },
+          { id: "rotate", name: "In turn" },
+          { id: "usage", name: "Least used first" },
+          { id: "weight", name: "By weight" },
+          { id: "cheap", name: "Cheapest first" },
+          { id: "fast", name: "Speed first" },
+        ],
+        stays: [
+          { id: "auto", name: "As long as the cache is worth it" },
+          { id: "session", name: "The whole session" },
+          { id: "turn", name: "This turn" },
+          { id: "off", name: "Never" },
+        ],
+      });
+    }
+    case "first": {
+      // Which member a group puts first now, by its own picking.
+      const wanted = typeof input.id === "string" ? input.id : "";
+      const group = pool.groups.find((entry) => entry.id === wanted);
+      if (!group) return json({ first: "" });
+      return json({ first: group.members[0] ?? "" });
+    }
+    case "ofone": {
+      // The group magpie finds for one model more than one provider serves.
+      const model = typeof input.model === "string" ? input.model : "";
+      const found = await foundGroups(pool.providers, model);
       return json({ groups: found, jsRoutings: [] });
     }
     default:
@@ -227,6 +239,33 @@ async function rememberDeleted(store: Store, id: string, keep = false): Promise<
   if (ids.includes(id)) return true;
   await store.put("groups.deleted.json", [...ids, id]);
   return true;
+}
+
+/**
+ * The groups magpie finds: a model more than one provider serves under the
+ * same id, reported and never saved (the Go app derives them each time too).
+ */
+export async function foundGroups(providers: Provider[], only = ""): Promise<Record<string, unknown>[]> {
+  const counts = new Map<string, string[]>();
+  for (const provider of providers) {
+    if (!provider.enabled) continue;
+    for (const model of provider.models) {
+      if (only && model.id !== only) continue;
+      const list = counts.get(model.id) ?? [];
+      list.push(provider.id);
+      counts.set(model.id, list);
+    }
+  }
+  return [...counts.entries()]
+    .filter(([, list]) => list.length > 1)
+    .map(([model, list]) => ({
+      id: `auto/${model}`,
+      name: model,
+      auto: true,
+      members: list.map((provider) => `${provider}/${model}`),
+      routing: "smart",
+      memberInfo: list.map((provider) => ({ id: `${provider}/${model}`, name: model, provider, icon: provider })),
+    }));
 }
 
 function membersOf(value: unknown): string[] {

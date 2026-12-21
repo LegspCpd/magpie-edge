@@ -697,3 +697,42 @@ describe("the operator's own masking rules", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("masking rules that overlap the patterns", () => {
+  it("never split a secret a pattern would have caught", () => {
+    const masks = new Map<string, string>();
+    const out = maskText("key sk-live-abcdef123456 here", masks, [], ["live"]);
+    expect(out).not.toContain("abcdef123456");
+    expect(out).not.toContain("sk-«");
+    expect(restoreText(out, masks)).toBe("key sk-live-abcdef123456 here");
+  });
+
+  it("prefer the longer of two overlapping rules", () => {
+    const masks = new Map<string, string>();
+    const out = maskText("the Falcon Labs budget", masks, [], ["Falcon", "Falcon Labs"]);
+    expect(out).toBe("the «magpie:1» budget");
+  });
+});
+
+describe("a provider listed as unmasked", () => {
+  it("goes out as it came", async () => {
+    const store = new MemoryStore();
+    await store.put("settings.json", { maskSecrets: true, redactRoutes: ["deepseek"] });
+    let sent = "";
+    const upstream = (async (_input: string | URL | Request, init?: RequestInit) => {
+      sent = new TextDecoder().decode(init?.body as Uint8Array);
+      return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    await handle({
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "sk-live-abcdef123456" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store,
+      upstream,
+    });
+    expect(sent).toContain("sk-live-abcdef123456");
+  });
+});

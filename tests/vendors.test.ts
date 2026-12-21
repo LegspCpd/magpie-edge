@@ -267,3 +267,36 @@ describe("a vendor plugin switched off", () => {
     expect(res.status).toBe(503);
   });
 });
+
+describe("a switched-off vendor's sign-in", () => {
+  it("is not renewed, and is held back when settings cannot be read", async () => {
+    const store = new MemoryStore();
+    const now = Date.now();
+    await importAccount(store, { vendor: "factory", key: "old", refreshToken: "r1", expiresAt: now - 1000 }, now);
+    await store.put("settings.json", { pluginsOff: { factory: true } });
+
+    let calls = 0;
+    const upstream = (async () => {
+      calls += 1;
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const { refreshAccounts } = await import("../cloud-functions/lib/vendors/accounts.js");
+    const result = await refreshAccounts(store, { vars: {}, store, upstream, now: () => Date.now() }, { factory: true });
+    expect(calls).toBe(0);
+    expect(result.saved).toBe(0);
+
+    // A settings file that cannot be read keeps every account out: unknown is
+    // not "nothing is off".
+    const broken = new MemoryStore();
+    await importAccount(broken, { vendor: "grok", key: "tok" }, now);
+    const realGet = broken.get.bind(broken);
+    broken.get = async (name: string) => {
+      if (name === "settings.json") throw new Error("unreadable");
+      return realGet(name);
+    };
+    const { loadCatalog } = await import("../cloud-functions/lib/config.js");
+    const catalog = await loadCatalog({ vars: {}, store: broken, upstream, now: () => Date.now() });
+    expect(catalog.providers.some((provider) => provider.id === "grok")).toBe(false);
+  });
+});

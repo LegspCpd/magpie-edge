@@ -27,6 +27,10 @@ export interface Catalog {
    */
   storedKeys?: GatewayKey[];
   storedGroups?: Group[];
+  /** The provider ids that came from an imported account. */
+  accountProviders?: string[];
+  /** The vendor plugins the operator switched off. */
+  pluginsOff?: Record<string, boolean>;
   /** The providers the store holds: the only ones a write may change. */
   storedProviders?: Provider[];
   /**
@@ -56,10 +60,17 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
   // provider the user saved from the UI keeps winning over its account.
   const accounts = await listAccounts(env.store);
   // A vendor plugin the operator switched off stops serving, even though its
-  // imported sign-in is still there.
-  const settingsDoc = (await env.store.get("settings.json").catch(() => undefined)) as Record<string, unknown> | undefined;
-  const off = (settingsDoc?.["pluginsOff"] ?? {}) as Record<string, boolean>;
-  const live = accounts.filter((account) => off[account.vendor] !== true);
+  // imported sign-in is still there. A settings file that cannot be read is
+  // unknown, never "nothing is off": every account is held back until it is.
+  let off: Record<string, boolean> = {};
+  let settingsKnown = true;
+  try {
+    const settingsDoc = (await env.store.get("settings.json")) as Record<string, unknown> | undefined;
+    off = (settingsDoc?.["pluginsOff"] ?? {}) as Record<string, boolean>;
+  } catch {
+    settingsKnown = false;
+  }
+  const live = settingsKnown ? accounts.filter((account) => off[account.vendor] !== true) : [];
   const removed = await env.store.get("providers.deleted.json").catch(() => undefined);
   const gone = new Set(Array.isArray(removed) ? removed.filter((id): id is string => typeof id === "string") : []);
   const fromStore = providersFromStore(doc(storedProviders));
@@ -87,6 +98,8 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
     storedKeys: fromStoreKeys,
     storedGroups: groupsFromStore(doc(storedGroups)),
     storedProviders: fromStore,
+    accountProviders: providersOfAccounts(live).map((provider) => provider.id),
+    pluginsOff: off,
     unknown,
   };
 }

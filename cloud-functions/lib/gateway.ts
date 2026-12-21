@@ -67,13 +67,19 @@ export async function handleCompletion(
     return errorResponse(from, 403, `this key may not use ${ir.model}`, "permission_error");
   }
 
+  const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
+
   // A plugin that rewrites the request runs once, before any candidate sees
-  // it, and its placeholders are put back in whatever answer comes out.
+  // it, and its placeholders are put back in whatever answer comes out. A
+  // model routed only to providers the operator listed as unmasked goes out
+  // as it came.
   const pluginContext: PluginContext = { masks: new Map(), allow: [], rules: [] };
   let replyHooks: PluginHooks[] = [];
   try {
     const settings = await loadSettings(env);
-    replyHooks = activeHooks(BUILTINS, settings);
+    const routes = Array.isArray(settings["redactRoutes"]) ? (settings["redactRoutes"] as string[]) : [];
+    const unmasked = resolved.targets.length > 0 && resolved.targets.every((target) => routes.includes(target.provider.id));
+    replyHooks = unmasked ? [] : activeHooks(BUILTINS, settings);
     pluginContext.allow = allowWords(settings);
     pluginContext.rules = ruleWords(settings);
     if (replyHooks.length > 0) ir = runBeforeRequest(replyHooks, ir, pluginContext);
@@ -93,7 +99,6 @@ export async function handleCompletion(
     if (again) catalog = again;
   }
 
-  const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
   if (resolved.targets.length === 0) return errorResponse(from, 404, resolved.error ?? `no provider serves ${ir.model}`);
 
   const attempts: Attempt[] = [];

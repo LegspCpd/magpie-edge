@@ -328,10 +328,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     ...catalog,
     sourceOf: (id: string): string | undefined => {
       // An imported account is layered above MAGPIE_PROVIDERS, so when both
-      // carry the id the account is what serves it.
-      if (catalog.providers.some((provider) => provider.id === id && provider.headers && Object.keys(provider.headers).length > 0)) {
-        return "an imported account";
-      }
+      // carry the id the account is what serves it. Which ids those are is
+      // recorded by the catalog, never guessed from a provider's shape.
+      if (catalog.accountProviders?.includes(id)) return "an imported account";
       const named = (env.vars["MAGPIE_PROVIDERS"] ?? "")
         .split(",")
         .map((entry) => entry.split("=")[0]?.trim())

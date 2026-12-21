@@ -243,12 +243,13 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 
 /**
  * Replaces what looks like a secret with a placeholder the vendor will not
- * read as one, remembering it so the reply can be put back. The same value
- * twice is the same placeholder, so a conversation stays readable.
+ * read as one, remembering it so the reply can be put back.
  *
- * `allow` is the operator's list of words to leave alone: a match that is one
- * of them, or sits inside one (`example.com` in an allowed `api.example.com`),
- * goes through as it is — the allow list is what the masking page sets.
+ * Every match is found on the original text in one pass — the operator's own
+ * rules (longest first) and the built-in patterns together — so a rule can
+ * never split a token a pattern would have caught (`live` inside
+ * `sk-live-…`), and a placeholder is never re-scanned. A match the operator
+ * allowed goes through as it is.
  */
 export function maskText(
   text: string,
@@ -256,30 +257,16 @@ export function maskText(
   allow: readonly string[] = [],
   rules: readonly string[] = [],
 ): string {
-  let out = text;
-  // The operator's own words first: a name, a host or a project that must
-  // never leave this machine, beyond what the patterns guess.
-  for (const word of rules) {
-    const trimmed = word.trim();
-    if (trimmed.length === 0) continue;
-    out = out.replace(new RegExp(escapeRegExp(trimmed), "gi"), (match) => {
-      if (allowed(match, allow)) return match;
-      for (const [placeholder, value] of masks) if (value === match) return placeholder;
-      const placeholder = `«magpie:${masks.size + 1}»`;
-      masks.set(placeholder, match);
-      return placeholder;
-    });
-  }
-  for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, (match) => {
-      if (allowed(match, allow)) return match;
-      for (const [placeholder, value] of masks) if (value === match) return placeholder;
-      const placeholder = `«magpie:${masks.size + 1}»`;
-      masks.set(placeholder, match);
-      return placeholder;
-    });
-  }
-  return out;
+  const sources = [...rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0).sort((a, b) => b.length - a.length).map(escapeRegExp), ...SECRET_PATTERNS.map((pattern) => pattern.source)];
+  if (sources.length === 0) return text;
+  const combined = new RegExp(sources.join("|"), "gi");
+  return text.replace(combined, (match) => {
+    if (allowed(match, allow)) return match;
+    for (const [placeholder, value] of masks) if (value === match) return placeholder;
+    const placeholder = `«magpie:${masks.size + 1}»`;
+    masks.set(placeholder, match);
+    return placeholder;
+  });
 }
 
 function escapeRegExp(word: string): string {
