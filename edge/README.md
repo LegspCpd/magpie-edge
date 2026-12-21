@@ -243,6 +243,23 @@ one answers 401 or 429, rests *that key* rather than the whole provider — the
 next request starts on another. A credit or quota failure still rests the
 provider, because it is the account's.
 
+## The marketplace's middleware, ported
+
+Four of the registry's `middleware-*` plugins are policy a gateway can run in
+process, and they run here from `settings.middleware`:
+
+| Plugin | Setting |
+| --- | --- |
+| System Prompt | `{"systemPrompt": {"text": "…", "agents": ["claude"], "models": ["moonshot/*"]}}` |
+| Model Map | `{"modelMap": [{"from": "provider/model", "to": "provider/other"}]}` |
+| Param Override | `{"paramOverride": {"set": {"service_tier": "fast"}, "remove": ["store"]}}` |
+| Word Guard | `{"wordGuard": {"words": ["…"], "action": "deny" \| "mask"}}` |
+
+They run before the model is resolved (a model map picks the model) and their
+changes are written into the request the vendor gets. The other middleware
+plugins (Hindsight, PowerContext, Nowledge Mem, Aelios, respire-memory) need a
+service of their own and say so rather than pretending.
+
 ## The marketplace's plugins
 
 magpie's Plugins page lists a community OpenCode plugin per retired

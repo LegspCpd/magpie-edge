@@ -28,6 +28,7 @@ import { loadSettings } from "./ui.js";
 import { exportSpan, exporterOf } from "./otlp.js";
 import { refreshAccounts } from "./vendors/accounts.js";
 import { BUILTINS, activeHooks, allowWords, ruleWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
+import { applyMiddleware, maskReply, middlewareOf } from "./middlewareplugins.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
 export interface Catalog {
@@ -97,29 +98,50 @@ export async function handleCompletion(
     const again = await import("./config.js").then((module) => module.loadCatalog(env)).catch(() => undefined);
     if (again) catalog = again;
   }
-  const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
-
   // A plugin that rewrites the request runs once, before any candidate sees
-  // it, and its placeholders are put back in whatever answer comes out. A
-  // model routed only to providers the operator listed as unmasked goes out
-  // as it came.
+  // it, and its placeholders are put back in whatever answer comes out.
   const pluginContext: PluginContext = { masks: new Map(), allow: [], rules: [] };
   let replyHooks: PluginHooks[] = [];
+  let settings: Awaited<ReturnType<typeof loadSettings>> | undefined;
+  // A plugin that changed the request's shape (a prompt added, a field set)
+  // makes the client's own bytes the wrong body to relay.
+  let rewritten = false;
   try {
-    const settings = await loadSettings(env);
-    const routes = Array.isArray(settings["redactRoutes"]) ? (settings["redactRoutes"] as string[]) : [];
-    const unmasked = resolved.targets.length > 0 && resolved.targets.every((target) => routes.includes(target.provider.id));
-    replyHooks = unmasked ? [] : activeHooks(BUILTINS, settings);
+    settings = await loadSettings(env);
+    // The marketplace's middleware plugins that are pure policy — a system
+    // prompt added, a model sent under another name, fields set, words guarded
+    // — run before the model is resolved, since one of them picks the model.
+    const middleware = applyMiddleware(middlewareOf(settings), ir, caller.agent);
+    if (middleware.refused) return errorResponse(from, 403, middleware.refused, "invalid_request_error");
+    ir = middleware.ir;
+    rewritten = middleware.changed;
+    replyHooks = wordingHooks(settings);
     pluginContext.allow = allowWords(settings);
     pluginContext.rules = ruleWords(settings);
-    if (replyHooks.length > 0) ir = runBeforeRequest(replyHooks, ir, pluginContext);
   } catch {
     // A settings file that cannot be read means the defaults, never "run the
     // plugin anyway".
     replyHooks = [];
   }
 
+  const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
   if (resolved.targets.length === 0) return errorResponse(from, 404, resolved.error ?? `no provider serves ${ir.model}`);
+
+  // Masking is the operator's choice per provider: a model routed only to
+  // providers listed as unmasked goes out as it came.
+  if (settings) {
+    try {
+      const routes = Array.isArray(settings["redactRoutes"]) ? (settings["redactRoutes"] as string[]) : [];
+      const unmasked = resolved.targets.every((target) => routes.includes(target.provider.id));
+      replyHooks = [...(unmasked ? [] : activeHooks(BUILTINS, settings)), ...replyHooks];
+      if (replyHooks.length > 0) {
+        ir = runBeforeRequest(replyHooks, ir, pluginContext);
+        rewritten = true;
+      }
+    } catch {
+      replyHooks = [];
+    }
+  }
 
   const attempts: Attempt[] = [];
   const rests = await loadRests(env.store, started);
@@ -147,7 +169,7 @@ export async function handleCompletion(
       attemptNo += 1;
       const attemptStart = env.now();
       const upstreamProtocol = protocolFor(target);
-      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session);
+      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session, rewritten);
 
     if (outcome.ok) {
       // The model that answered this turn answers the next one, while the
@@ -203,6 +225,7 @@ async function attemptOnce(
   started: number,
   key: ProviderKey | undefined,
   session: string,
+  rewritten = false,
 ): Promise<Outcome> {
   const base = upstreamURL(target, to);
   if (!base) return { ok: false, status: 502, message: `provider ${target.provider.id} has no base URL for ${to}`, kind: "bad_request" };
@@ -211,7 +234,7 @@ async function attemptOnce(
   // A rewritten body goes through the representation. Two things force that:
   // the client's protocol differs from the vendor's, or a plugin (masking,
   // say) changed the request — sending the client's own bytes would undo it.
-  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0;
+  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten;
   const payload = mustTranslate
     ? new TextEncoder().encode(JSON.stringify(build(from, to, ir, target.model)))
     : renameModel(rawBody, asked, target.model);
@@ -356,9 +379,18 @@ export function renameModel(raw: Uint8Array, asked: string, native: string): Uin
   return new TextEncoder().encode(text.replace(pattern, `$1${native}$2`));
 }
 
+/** `wordGuard` put back as a reply hook, for the plugin that masks rather than refuses. */
+function wordingHooks(settings: Parameters<typeof middlewareOf>[0]): PluginHooks[] {
+  const config = middlewareOf(settings);
+  if (!config.wordGuard || config.wordGuard.action === "deny") return [];
+  return [{ afterReply: (text) => maskReply(config, text) }];
+}
+
 /** A whole reply with a plugin's placeholders put back. */
 function restore(parsed: IrResponse, hooks: PluginHooks[], ctx: PluginContext): IrResponse {
-  if (hooks.length === 0 || ctx.masks.size === 0) return parsed;
+  // A reply hook runs whether or not anything was masked: a word guard rewrites
+  // the reply without needing a placeholder.
+  if (hooks.length === 0) return parsed;
   return {
     ...parsed,
     text: runAfterReply(hooks, parsed.text, ctx),
@@ -380,10 +412,21 @@ export async function* restoreEvents(
   ctx: PluginContext,
   observe: (event: IrStreamEvent) => void = () => {},
 ): AsyncGenerator<IrStreamEvent> {
-  if (hooks.length === 0 || ctx.masks.size === 0) {
+  if (hooks.length === 0) {
     for await (const event of events) {
       observe(event);
       yield event;
+    }
+    return;
+  }
+  if (ctx.masks.size === 0) {
+    // Nothing was masked, so nothing has to be held back: the hooks run on
+    // every text as it comes.
+    for await (const event of events) {
+      observe(event);
+      if (event.type === "text" || event.type === "reasoning") yield { ...event, text: runAfterReply(hooks, event.text, ctx) };
+      else if (event.type === "tool_args") yield { ...event, delta: runAfterReply(hooks, event.delta, ctx) };
+      else yield event;
     }
     return;
   }
@@ -514,6 +557,13 @@ export function parse(protocol: Protocol, body: unknown): IrRequest {
 
 function build(from: Protocol, to: Protocol, ir: IrRequest, model: string): unknown {
   void from;
+  const body = bodyFor(to, ir, model);
+  // Fields a middleware plugin set ride on top of what the protocol's own
+  // builder wrote.
+  return ir.raw && Object.keys(ir.raw).length > 0 ? { ...(body as Record<string, unknown>), ...ir.raw } : body;
+}
+
+function bodyFor(to: Protocol, ir: IrRequest, model: string): unknown {
   switch (to) {
     case "chat":
       return buildChatRequest(ir, model);

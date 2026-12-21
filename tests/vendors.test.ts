@@ -248,7 +248,9 @@ describe("a vendor plugin switched off", () => {
       env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
       store,
     });
-    const vendor = ((await listed.json()) as Record<string, any>).plugins.find((plugin: { id: string }) => plugin.id === "grok");
+    const vendor = ((await listed.json()) as Record<string, any>).plugins.find(
+      (plugin: { providerId: string }) => plugin.providerId === "grok",
+    );
     expect(vendor.off).toBe(true);
   });
 

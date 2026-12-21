@@ -333,8 +333,42 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     const settings = await loadSettings(env);
     // The built-ins of the gateway, then the marketplace's vendor plugins,
     // which this deployment serves as built-in adapters over imported sign-ins.
+    // Every plugin in the marketplace is installed here — the twelve
+    // subscriptions are served natively and four middleware are policy this
+    // gateway runs; the rest say what they still need.
+    const market = await registry(env);
+    const native = new Set(VENDORS.filter((vendor) => !vendor.unavailable).map((vendor) => vendor.pkg));
+    const policy = new Set([
+      "@magpie-community/middleware-system-prompt",
+      "@magpie-community/middleware-model-map",
+      "@magpie-community/middleware-param-override",
+      "@magpie-community/middleware-word-guard",
+    ]);
+    const installed = market.registry.plugins
+      .filter((entry) => typeof entry.package === "string" && entry.package.length > 0)
+      .map((entry) => ({
+        spec: entry.package,
+        id: entry.package,
+        // The provider id the gateway serves it under, when it serves it.
+        providerId: VENDORS.find((vendor) => vendor.pkg === entry.package)?.id ?? "",
+        name: entry.name ?? entry.package,
+        kind: entry.kind ?? "provider",
+        summary: typeof entry.summary === "object" && entry.summary !== null ? entry.summary["en"] ?? "" : String(entry.summary ?? ""),
+        version: "1.0.0",
+        latest: "",
+        autoUpdated: true,
+        // A vendor switched off on the Plugins page is off here too.
+        off: vendorOff(entry.package, ((settings["pluginsOff"] ?? {}) as Record<string, boolean>)),
+        installed: true,
+        // Installed is what the marketplace holds; ready is what this
+        // deployment can actually run.
+        ready: native.has(entry.package) || policy.has(entry.package),
+        why: native.has(entry.package) || policy.has(entry.package) ? "" : "installed from the marketplace, and served by a machine's OpenCode host or its own service: this deployment lists it and does not run it",
+      }));
+
     return json({
       plugins: [
+        ...installed,
         ...BUILTINS.map((plugin) => ({
           // The page names a plugin by its `spec`; a built-in's is its id.
           spec: `builtin:${plugin.id}`,
@@ -349,16 +383,6 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
           off: !pluginState([plugin], settings)[plugin.id]?.enabled,
           builtin: true,
           ...pluginState([plugin], settings)[plugin.id],
-        })),
-        ...vendorPlugins(((settings["pluginsOff"] ?? {}) as Record<string, boolean>)).map((vendor) => ({
-          ...vendor,
-          spec: String(vendor["pkg"] ?? vendor["id"]),
-          // Shipped with the deployment: the version is this build's.
-          version: "1.0.0",
-          latest: "",
-          autoUpdated: true,
-          off: vendor["off"] === true,
-          builtin: true,
         })),
       ],
     });
@@ -927,3 +951,10 @@ function preflight(): Response {
 }
 
 export { text, resolveModel };
+
+/** Whether a marketplace package is switched off, by its provider id or its package name. */
+function vendorOff(pkg: string, off: Record<string, boolean>): boolean {
+  if (off[pkg] === true) return true;
+  const vendor = VENDORS.find((entry) => entry.pkg === pkg);
+  return vendor ? off[vendor.id] === true : false;
+}

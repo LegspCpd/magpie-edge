@@ -12,7 +12,7 @@
  * subset this deployment implements natively — the subscription plugins
  * `lib/vendors/specs.ts` carries — and each listing says which it is.
  */
-import snapshot from "./registry.json" with { type: "json" };
+import snapshot from "./registry.json";
 import type { Env } from "./types.js";
 
 const CACHE = "marketplace/registry.json";

@@ -158,3 +158,75 @@ describe("the status line", () => {
     expect(line).toContain("no turn yet");
   });
 });
+
+describe("the marketplace's middleware plugins", () => {
+  it("add a system prompt, rename a model, set a field and guard words", async () => {
+    const store = new MemoryStore();
+    await store.put("settings.json", {
+      middleware: {
+        systemPrompt: { text: "Answer in haiku.", models: ["moonshot/*"] },
+        modelMap: [{ from: "moonshot/kimi-k2.5", to: "moonshot/kimi-k2-turbo" }],
+        paramOverride: { set: { service_tier: "fast" } },
+        wordGuard: { words: ["secret-plan"], action: "deny" },
+      },
+    });
+
+    let sent = "";
+    const upstream = (async (input: string | URL | Request, init?: RequestInit) => {
+      sent = `${String(input)}\n${new TextDecoder().decode(init?.body as Uint8Array)}`;
+      return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const ask = (content: string) =>
+      handle({
+        now: () => NOW,
+        request: new Request("https://gw.example/v1/chat/completions", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+          body: JSON.stringify({ model: "moonshot/kimi-k2.5", messages: [{ role: "user", content }], service_tier: "auto" }),
+        }),
+        env: env(),
+        store,
+        upstream,
+      });
+
+    expect((await ask("hello")).status).toBe(200);
+    // The model mapped, the prompt added, the field set.
+    expect(sent).toContain("kimi-k2-turbo");
+    expect(sent).toContain("Answer in haiku.");
+    expect(sent).toContain('"service_tier":"fast"');
+
+    // A guarded word turns the request away before any vendor is asked.
+    sent = "";
+    const refused = await ask("the secret-plan is this");
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as Record<string, any>).error.message).toContain("secret-plan");
+    expect(sent).toBe("");
+  });
+
+  it("masks a guarded word in the reply instead, when told to", async () => {
+    const store = new MemoryStore();
+    await store.put("settings.json", { middleware: { wordGuard: { words: ["ProjectX"], action: "mask" } } });
+    const res = await handle({
+      now: () => NOW,
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store,
+      upstream: (async () =>
+        new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ProjectX ships Friday" }, finish_reason: "stop" }], usage: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.choices[0].message.content).not.toContain("ProjectX");
+    expect(body.choices[0].message.content).toContain("‹masked›");
+  });
+});
