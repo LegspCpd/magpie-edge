@@ -22,74 +22,36 @@ export interface PackPage {
   draw?: string;
 }
 
-/** The pages this deployment draws: keyed by the marketplace's package. */
+/**
+ * The pages this deployment draws: keyed by the marketplace's package.
+ *
+ * Only the ones that read something worth reading are drawn — a day's card,
+ * the usage board, the account's usage, the agents, the price table and the
+ * MCP tools. The rest of the registry's pages stay installed and listed in
+ * Discover, where their detail says what they would need.
+ */
 export const PACK_PAGES: Record<string, PackPage> = {
-  "@magpie-community/page-contributors": {
-    title: "Contributors",
-    titles: { zh: "贡献者墙" },
-    reads: ["contributors"],
-  },
-  "@magpie-community/page-skill-usage": {
-    title: "Skill usage",
-    titles: { zh: "技能使用" },
-    reads: ["skills:list"],
-  },
-  "@magpie-community/page-amp-usage": {
-    title: "Amp usage",
-    titles: { zh: "Amp 用量" },
-    reads: ["usage:summary", "agents:list"],
-  },
+
+
+
   "@magpie-community/page-day-card": {
     title: "Day card",
     titles: { zh: "今日小票" },
     reads: ["usage:day", "usage:summary"],
   },
-  "@magpie-community/page-coding-daily": {
-    title: "Coding daily",
-    titles: { zh: "每日编码" },
-    reads: ["ledger:days", "agents:list"],
-  },
-  "@magpie-community/page-fingerprint": {
-    title: "Fingerprint",
-    titles: { zh: "模型指纹" },
-    reads: ["catalog:models"],
-  },
-  "@magpie-community/page-feishu-sidebar": {
-    title: "Feishu sidebar",
-    titles: { zh: "飞书侧栏" },
-    reads: ["settings:read"],
-    draw: "feishu",
-  },
-  "@magpie-community/page-chat": {
-    title: "Chat",
-    titles: { zh: "对话" },
-    reads: ["catalog:models", "chat:send"],
-  },
+
+
+
+
   "@magpie-community/page-agent-office": {
     title: "Agent office",
     titles: { zh: "Agent 办公室" },
     reads: ["agents:list"],
   },
-  "@magpie-community/page-usage-tree": {
-    title: "Account usage",
-    titles: { zh: "账号用量" },
-    reads: ["usage:summary", "catalog:models"],
-  },
-  "@magpie-community/page-agent-console": {
-    title: "Agent console",
-    titles: { zh: "Agent 控制台" },
-    reads: ["agents:list", "ledger:days"],
-  },
-  "@magpie-community/page-window-warmup": {
-    title: "Window warmup",
-    titles: { zh: "窗口预热" },
-    reads: ["warmup"],
-  },
-  "@magpie-community/page-free-tokens": {
-    title: "Free tokens",
-    titles: { zh: "Token 羊毛" },
-    reads: ["catalog:models"],
-  },
+
+
+
+
   "@magpie-community/page-model-pricing": {
     title: "Model pricing",
     titles: { zh: "模型费用" },
@@ -100,42 +62,17 @@ export const PACK_PAGES: Record<string, PackPage> = {
     titles: { zh: "用量看板" },
     reads: ["ledger:days", "usage:summary"],
   },
-  "@magpie-community/page-model-quota": {
-    title: "Model quota",
-    titles: { zh: "模型配额" },
-    reads: ["keys:quota"],
-  },
-  "@magpie-community/page-pelican-bench": {
-    title: "Bench",
-    titles: { zh: "测试场" },
-    reads: ["catalog:models", "chat:send"],
-  },
-  "@magpie-community/page-harnessweight": {
-    title: "Harness weight",
-    titles: { zh: "宿主权重" },
-    reads: ["agents:list"],
-  },
-  "@magpie-community/page-ua-switcher": {
-    title: "UA switcher",
-    titles: { zh: "UA 切换" },
-    reads: ["settings:read", "settings:write"],
-    draw: "ua",
-  },
-  "@magpie-community/page-account-map": {
-    title: "Billing",
-    titles: { zh: "计费" },
-    reads: ["usage:summary", "catalog:models"],
-  },
+
+
+
+
+
   "@magpie-community/page-tools": {
     title: "MCP tools",
     titles: { zh: "MCP 工具" },
     reads: ["tools:list"],
   },
-  "@magpie-community/page-fleet": {
-    title: "Fleet",
-    titles: { zh: "舰队" },
-    reads: ["catalog:models", "keys:quota"],
-  },
+
 };
 
 /** The page a package is drawn as, or nothing when this deployment draws none. */

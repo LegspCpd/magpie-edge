@@ -357,7 +357,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "GET" && path === "/api/providers") {
     // An admin owns these headers and draws them in the editor; a gateway key
     // sees the names alone.
-    return providersRoute(catalog, url, { revealHeaders: admin });
+    return providersRoute(catalog, url, { revealHeaders: admin, env });
   }
   if (req.method === "GET" && path === "/api/providers/groups") {
     return groupsRoute(catalog);

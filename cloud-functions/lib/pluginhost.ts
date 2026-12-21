@@ -195,6 +195,9 @@ async function resolvePages(env: Env): Promise<Specs> {
     }
     stale.push(spec);
   }
+  // A drawn page this build no longer draws is dropped from what the store
+  // kept of an earlier one.
+  for (const pkg of Object.keys(known)) if (known[pkg]?.pack && !PACK_PAGES[pkg]) delete known[pkg];
   // The pages this deployment draws itself: a package the market lists and
   // nobody published is one of these.
   for (const [pkg, page] of Object.entries(PACK_PAGES)) {

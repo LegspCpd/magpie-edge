@@ -235,6 +235,16 @@ describe("the Providers page's write side", () => {
     expect(body.models).toBe(2);
   });
 
+  it("lists the providers the installed plugins sign in to", async () => {
+    const body = (await (await get("/api/providers")).json()) as Record<string, any>;
+    const plugins = body.plugins as Record<string, any>[];
+    // The Add sheet's "From plugins" section: one row per subscription plugin.
+    expect(plugins.length).toBeGreaterThan(50);
+    const kimi = plugins.find((row) => row.id === "kimi-work");
+    expect(kimi).toMatchObject({ name: "Kimi Work", importable: true });
+    expect(String(kimi?.spec)).toContain("opencode-kimi-work-auth");
+  });
+
   it("keeps the order the page arranges", async () => {
     const store = new MemoryStore();
     const res = await post(

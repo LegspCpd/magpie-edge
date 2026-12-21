@@ -350,15 +350,20 @@ The frame has an origin of its own (a sandbox), so its files are served
 without the session and read across origins; every read goes back through the
 window, which is the only part holding one.
 
-Twenty-two of the registry's pages have no published package at all, so there
-is no code to serve; what each of them *does* is a view over this deployment's
-data, and each is drawn here (`lib/pagepack.ts`, read through
-`lib/pagereads.ts`): a day card, a usage board, account usage, agent office,
-agent console, coding daily, harness weight, contributors, skill usage, model
-pricing, model fingerprint, free tokens, model quota, the fleet, the MCP tools,
-window warmup, a model bench, a chat, billing, a UA switcher and a Feishu
-sidebar. A package the market names and someone publishes wins over the drawn
-page of the same name.
+Most of the registry's pages have no published package at all, so there is no
+code to serve. Five of them are drawn here (`lib/pagepack.ts`, read through
+`lib/pagereads.ts`) — the day card, the usage board, the agent office, the price
+table and the MCP tools, each a view over this deployment's own data. The rest
+stay installed and listed in Discover; a package the market names and someone
+publishes wins over a drawn page of the same name.
+
+## The Add sheet, from the plugins
+
+`/api/providers` carries `plugins`: one row per installed subscription plugin
+(id, name, icon, the package it came from), which the Add sheet draws as its
+"From plugins" section — the plugin vendors sit beside the catalogue's, and
+picking one opens the import for the key or cookie that vendor's account
+carries.
 
 ## The marketplace's middleware, ported
 

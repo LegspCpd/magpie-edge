@@ -82,6 +82,34 @@ export async function stateRoute(env: { store: Store; vars: Record<string, strin
   });
 }
 
+/**
+ * The marketplace's subscription plugins as the Add sheet wants them: one row
+ * each, with the package it came from and the id its provider has here.
+ */
+async function pluginRows(env: { store: Store; vars?: Record<string, string | undefined>; now?: () => number; upstream?: typeof fetch } | undefined): Promise<Record<string, unknown>[]> {
+  if (!env) return [];
+  const { subscriptionPlugins } = await import("./pluginproviders.js");
+  const { VENDORS } = await import("./vendors/specs.js");
+  const marketplace = await subscriptionPlugins(env as unknown as Parameters<typeof subscriptionPlugins>[0]).catch(() => []);
+  const rows = marketplace.map((plugin) => ({
+    id: plugin.id,
+    pid: plugin.id,
+    name: plugin.name,
+    icon: plugin.id,
+    spec: plugin.package,
+    // A plugin's own provider is imported with a key or a cookie; the sheet
+    // offers that as its way in.
+    importable: true,
+    single: false,
+  }));
+  for (const vendor of VENDORS) {
+    if (vendor.unavailable) continue;
+    if (rows.some((row) => row.id === vendor.id)) continue;
+    rows.push({ id: vendor.id, pid: vendor.id, name: vendor.name, icon: vendor.id, spec: vendor.pkg, importable: true, single: false });
+  }
+  return rows;
+}
+
 /** The settings JSON the page reads: every field, defaults filled in. */
 export function settingsForUI(settings: Settings): Record<string, unknown> {
   return { ...settings } as Record<string, unknown>;
@@ -123,7 +151,11 @@ export async function settingsWrite(req: Request, env: { store: Store }): Promis
 }
 
 /** `GET /api/providers` — the Providers page's cards, keys masked. */
-export async function providersRoute(catalog: Catalog, url: URL, options: { revealHeaders?: boolean } = {}): Promise<Response> {
+export async function providersRoute(
+  catalog: Catalog,
+  url: URL,
+  options: { revealHeaders?: boolean; env?: { store: Store; vars?: Record<string, string | undefined>; now?: () => number; upstream?: typeof fetch; waitUntil?: (promise: Promise<unknown>) => void } } = {},
+): Promise<Response> {
   const providers = catalog.providers.map((provider) => providerCard(provider, options.revealHeaders === true));
   const models = catalog.providers.filter((provider) => provider.enabled).reduce((sum, provider) => sum + provider.models.length, 0);
   return json({
@@ -155,6 +187,9 @@ export async function providersRoute(catalog: Catalog, url: URL, options: { reve
       kind: preset.kind ?? "vendor",
       note: preset.note ?? "",
     })),
+    // The providers the installed plugins sign in to: the Add sheet's own
+    // "From plugins" section, and the rows the Providers page draws for them.
+    plugins: await pluginRows(options.env),
     groups: catalog.groups,
     // What the Add sheet asks before it shows a preset: everything here is
     // served by this deployment, so nothing is "coming".

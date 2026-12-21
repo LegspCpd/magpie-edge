@@ -62,9 +62,9 @@ describe("a hosted page plugin", () => {
     const answer = await call("/api/plugin-pages");
     expect(answer.status).toBe(200);
     const pages = (await answer.json()) as Record<string, unknown>[];
-    // The published package, and the twenty-two pages this deployment draws
-    // itself (`lib/pagepack.ts`).
-    expect(pages.length).toBe(23);
+    // The published package, and the five pages this deployment draws itself
+    // (`lib/pagepack.ts`): the ones that read something worth reading.
+    expect(pages.length).toBe(6);
     const usage = pages.find((page) => page["key"] === "plugin-page-usage");
     expect(usage).toMatchObject({
       key: "plugin-page-usage",
