@@ -84,6 +84,14 @@ const TYPE_OF: Record<string, string> = {
   md: "text/plain; charset=utf-8",
 };
 
+/**
+ * What this instance already resolved. A function instance answers many page
+ * requests; reading twenty-three package manifests again for each of them is
+ * what the store's copy is for, and this is the same copy when the store does
+ * not keep one.
+ */
+let held: { specs: Specs; at: number } | undefined;
+
 const isText = (type: string): boolean => /^(text\/|application\/javascript|application\/json|image\/svg)/.test(type);
 
 function typeOf(path: string): string {
@@ -162,6 +170,7 @@ async function specsOf(env: Env): Promise<Specs> {
  * twenty-three of them, and a mirror that has none of them answers at once.
  */
 async function resolvePages(env: Env): Promise<Specs> {
+  if (held && env.now() - held.at < SIX_HOURS) return held.specs;
   const known = await specsOf(env);
   const { registry: reg } = await registry(env);
   const wanted = (reg.plugins ?? []).filter((entry) => entry.kind === "page").map((entry) => entry.package);
@@ -185,6 +194,8 @@ async function resolvePages(env: Env): Promise<Specs> {
     const keep: Specs = {};
     for (const spec of wanted) if (fresh[spec]) keep[spec] = fresh[spec];
     await env.store.put(SPECS, keep).catch(() => undefined);
+    held = { specs: keep, at: now };
+    return keep;
   }
   return fresh;
 }
