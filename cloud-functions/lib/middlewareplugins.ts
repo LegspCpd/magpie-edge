@@ -22,6 +22,8 @@ export interface MiddlewareConfig {
   paramOverride?: { model?: string; set?: Record<string, unknown>; remove?: string[] };
   /** `middleware-word-guard`: words to mask in the reply, or refuse the turn. */
   wordGuard?: { words: string[]; action?: "mask" | "deny" };
+  /** `middleware-think-tags`: a model's thinking taken out of its text, or put into it. */
+  thinkTags?: { mode?: "strip" | "to_content" };
 }
 
 export function middlewareOf(settings: Settings): MiddlewareConfig {
@@ -88,6 +90,66 @@ export function applyMiddleware(config: MiddlewareConfig, ir: IrRequest, agent: 
   }
 
   return { ir: out, changed };
+}
+
+const THINK_OPEN = "<" + "think>";
+const THINK_CLOSE = "<" + "/think>";
+
+/** How `middleware-think-tags` is set, or "" when it is off. */
+export function thinkTagsMode(config: MiddlewareConfig): "strip" | "to_content" | "" {
+  const mode = config.thinkTags?.mode;
+  return mode === "to_content" ? "to_content" : mode === "strip" ? "strip" : "";
+}
+
+/**
+ * `middleware-think-tags`, mode strip: a reply whose text opens with a
+ * `<think>` block has it taken out, so an agent does not keep it in its
+ * history and send it back each turn. Only a block that opens the text is
+ * taken — one later on, in code the model wrote, stays — so the text is held
+ * back until the start is known, which is what the returned function does
+ * across a stream's events.
+ */
+export function thinkingStripper(): (text: string) => string {
+  let mode: "start" | "thinking" | "done" = "start";
+  let carry = "";
+  return (text: string): string => {
+    if (mode === "done") return text;
+    carry += text;
+    if (mode === "start") {
+      const lead = carry.replace(/^\s+/, "");
+      if (lead === "") return "";
+      // a prefix of the opening tag: not known yet
+      if (THINK_OPEN.startsWith(lead)) return "";
+      if (!lead.startsWith(THINK_OPEN)) {
+        mode = "done";
+        const out = carry;
+        carry = "";
+        return out;
+      }
+      mode = "thinking";
+    }
+    const at = carry.indexOf(THINK_CLOSE);
+    if (at < 0) {
+      // A model that never closes it is not held forever.
+      if (carry.length > 64 * 1024) {
+        mode = "done";
+        const out = carry;
+        carry = "";
+        return out;
+      }
+      return "";
+    }
+    const rest = carry.slice(at + THINK_CLOSE.length).replace(/^\s*\n?/, "");
+    mode = "done";
+    carry = "";
+    return rest;
+  };
+}
+
+/** `middleware-think-tags`, mode to_content: a reply's thinking put in its text as a block. */
+export function thinkingIntoText(text: string, reasoning: string): string {
+  if (!reasoning) return text;
+  return THINK_OPEN + "\n" + reasoning + "\n" + THINK_CLOSE + "\n\n" + text;
 }
 
 /** The reply after `wordGuard` (masking), when it masks rather than refuses. */

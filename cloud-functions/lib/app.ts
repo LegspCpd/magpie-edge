@@ -352,6 +352,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       "@magpie-community/middleware-model-map",
       "@magpie-community/middleware-param-override",
       "@magpie-community/middleware-word-guard",
+      "@magpie-community/middleware-think-tags",
+      // The calculator is the MCP server's own tools.
+      "@magpie-community/tools-calc",
     ]);
     const installed = market.registry.plugins
       .filter((entry) => typeof entry.package === "string" && entry.package.length > 0)

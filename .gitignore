@@ -20,3 +20,5 @@
 /node_modules/
 /edge/dist/
 /.vitest/
+
+.scratch/

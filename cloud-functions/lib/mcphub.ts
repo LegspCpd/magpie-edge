@@ -9,6 +9,7 @@
 import { json, readJson } from "./http.js";
 import { addNote, searchNotes } from "./memoryapi.js";
 import { search } from "./searchapi.js";
+import { addDays, calculate, convert, daysBetween } from "./calctool.js";
 import type { Catalog } from "./gateway.js";
 import type { Env } from "./types.js";
 
@@ -48,6 +49,29 @@ export async function mcpHub(env: Env, req: Request, catalog: Catalog, caller: H
             inputSchema: { type: "object", properties: { query: { type: "string" }, count: { type: "number" } }, required: ["query"] },
           },
           {
+            name: "calculate",
+            description: "Work out exact arithmetic, e.g. (1+2)*3 or 2^10 or sqrt(2)",
+            inputSchema: { type: "object", properties: { expression: { type: "string" } }, required: ["expression"] },
+          },
+          {
+            name: "convert_units",
+            description: "Convert a value between units of length, mass, data, time or temperature",
+            inputSchema: {
+              type: "object",
+              properties: { value: { type: "number" }, from: { type: "string" }, to: { type: "string" } },
+              required: ["value", "from", "to"],
+            },
+          },
+          {
+            name: "date_math",
+            description: "Whole days between two YYYY-MM-DD dates, or a date moved by days",
+            inputSchema: {
+              type: "object",
+              properties: { from: { type: "string" }, to: { type: "string" }, days: { type: "number" } },
+              required: ["from"],
+            },
+          },
+          {
             name: "magpie_models",
             description: "The models this gateway serves, as provider/model",
             inputSchema: { type: "object", properties: { provider: { type: "string" } } },
@@ -85,6 +109,31 @@ export async function mcpHub(env: Env, req: Request, catalog: Catalog, caller: H
           if (!found.ok) return answer({ content: [{ type: "text", text: found.why ?? "no search" }], isError: true });
           const text = found.hits.map((hit) => `- ${hit.title}\n  ${hit.url}\n  ${hit.snippet}`).join("\n");
           return answer({ content: [{ type: "text", text: text || "nothing found" }] });
+        }
+        case "calculate": {
+          try {
+            return answer({ content: [{ type: "text", text: calculate(String(args["expression"] ?? "")) }] });
+          } catch (e) {
+            return answer({ content: [{ type: "text", text: (e as Error).message }], isError: true });
+          }
+        }
+        case "convert_units": {
+          try {
+            return answer({ content: [{ type: "text", text: convert(Number(args["value"]), String(args["from"] ?? ""), String(args["to"] ?? "")) }] });
+          } catch (e) {
+            return answer({ content: [{ type: "text", text: (e as Error).message }], isError: true });
+          }
+        }
+        case "date_math": {
+          try {
+            const from = String(args["from"] ?? "");
+            const days = args["days"];
+            const to = args["to"];
+            const text = to === undefined && days !== undefined ? addDays(from, Number(days)) : daysBetween(from, String(to ?? ""));
+            return answer({ content: [{ type: "text", text }] });
+          } catch (e) {
+            return answer({ content: [{ type: "text", text: (e as Error).message }], isError: true });
+          }
         }
         case "magpie_models": {
           const only = typeof args["provider"] === "string" ? args["provider"] : "";

@@ -28,7 +28,7 @@ import { loadSettings } from "./ui.js";
 import { exportSpan, exporterOf } from "./otlp.js";
 import { refreshAccounts } from "./vendors/accounts.js";
 import { BUILTINS, activeHooks, allowWords, ruleWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
-import { applyMiddleware, maskReply, middlewareOf } from "./middlewareplugins.js";
+import { applyMiddleware, maskReply, middlewareOf, thinkingIntoText, thinkingStripper, thinkTagsMode } from "./middlewareplugins.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
 export interface Catalog {
@@ -124,6 +124,9 @@ export async function handleCompletion(
     replyHooks = [];
   }
 
+  const thinkInto = settings ? thinkTagsMode(middlewareOf(settings)) === "to_content" : false;
+  // Its reply is rewritten too, so the client's bytes are not what goes back.
+  if (thinkInto) rewritten = true;
   const resolved = resolveModel(ir.model, catalog.providers, catalog.groups);
   if (resolved.targets.length === 0) return errorResponse(from, 404, resolved.error ?? `no provider serves ${ir.model}`);
 
@@ -169,7 +172,7 @@ export async function handleCompletion(
       attemptNo += 1;
       const attemptStart = env.now();
       const upstreamProtocol = protocolFor(target);
-      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session, rewritten);
+      const outcome = await attemptOnce(req, env, from, upstreamProtocol, ir, ir.model, body.bytes, target, caller, attempts, replyHooks, pluginContext, started, key, session, rewritten, thinkInto);
 
     if (outcome.ok) {
       // The model that answered this turn answers the next one, while the
@@ -226,6 +229,7 @@ async function attemptOnce(
   key: ProviderKey | undefined,
   session: string,
   rewritten = false,
+  thinkInto = false,
 ): Promise<Outcome> {
   const base = upstreamURL(target, to);
   if (!base) return { ok: false, status: 502, message: `provider ${target.provider.id} has no base URL for ${to}`, kind: "bad_request" };
@@ -286,7 +290,12 @@ async function attemptOnce(
         }),
       };
     }
-    const clientBody = responseFor(from, restore(parsed, replyHooks, pluginContext), ir.model);
+    // A Chat reply's thinking put into its text, as `middleware-think-tags`
+    // asks in its other mode: a client that shows only the text.
+    const whole = thinkInto && parsed.reasoning
+      ? { ...parsed, text: thinkingIntoText(parsed.text, parsed.reasoning) }
+      : parsed;
+    const clientBody = responseFor(from, restore(whole, replyHooks, pluginContext), ir.model);
     return {
       ok: true,
       status: 200,
@@ -382,8 +391,15 @@ export function renameModel(raw: Uint8Array, asked: string, native: string): Uin
 /** `wordGuard` put back as a reply hook, for the plugin that masks rather than refuses. */
 function wordingHooks(settings: Parameters<typeof middlewareOf>[0]): PluginHooks[] {
   const config = middlewareOf(settings);
-  if (!config.wordGuard || config.wordGuard.action === "deny") return [];
-  return [{ afterReply: (text) => maskReply(config, text) }];
+  const hooks: PluginHooks[] = [];
+  // `middleware-think-tags` in its strip mode: a reply that opens with a
+  // thinking block has it taken out, across a stream's events.
+  if (thinkTagsMode(config) === "strip") {
+    const strip = thinkingStripper();
+    hooks.push({ afterReply: (text) => strip(text) });
+  }
+  if (config.wordGuard && config.wordGuard.action !== "deny") hooks.push({ afterReply: (text) => maskReply(config, text) });
+  return hooks;
 }
 
 /** A whole reply with a plugin's placeholders put back. */

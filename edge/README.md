@@ -275,6 +275,7 @@ process, and they run here from `settings.middleware`:
 | Model Map | `{"modelMap": [{"from": "provider/model", "to": "provider/other"}]}` |
 | Param Override | `{"paramOverride": {"set": {"service_tier": "fast"}, "remove": ["store"]}}` |
 | Word Guard | `{"wordGuard": {"words": ["…"], "action": "deny" \| "mask"}}` |
+| Think Tags | `{"thinkTags": {"mode": "strip" \| "to_content"}}` — a reply's leading thinking block taken out, or a Chat reply's reasoning put into its text |
 
 They run before the model is resolved (a model map picks the model) and their
 changes are written into the request the vendor gets. The other middleware

@@ -229,4 +229,50 @@ describe("the marketplace's middleware plugins", () => {
     expect(body.choices[0].message.content).not.toContain("ProjectX");
     expect(body.choices[0].message.content).toContain("‹masked›");
   });
+
+  it("takes a model's thinking out of its text, as think tags asks", async () => {
+    const store = new MemoryStore();
+    await store.put("settings.json", { middleware: { thinkTags: { mode: "strip" } } });
+    const answer = "<" + "think>" + "weighing it" + "<" + "/think>" + "\nThe answer is 4.";
+    const res = await handle({
+      now: () => NOW,
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "2+2?" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store,
+      upstream: (async () =>
+        new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: answer }, finish_reason: "stop" }], usage: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.choices[0].message.content).toBe("The answer is 4.");
+  });
+
+  it("puts a Chat reply's thinking into its text, the other way", async () => {
+    const store = new MemoryStore();
+    await store.put("settings.json", { middleware: { thinkTags: { mode: "to_content" } } });
+    const res = await handle({
+      now: () => NOW,
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "2+2?" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-test" },
+      store,
+      upstream: (async () =>
+        new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "4.", reasoning_content: "adding two" }, finish_reason: "stop" }], usage: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.choices[0].message.content).toContain("adding two");
+    expect(body.choices[0].message.content).toContain("4.");
+  });
 });
