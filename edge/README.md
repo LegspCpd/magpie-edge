@@ -127,6 +127,17 @@ four protocols**, not yet the full magpie. Each row above is a piece of work
 with a place to land — a module in `cloud-functions/lib/` and a test in
 `tests/`.
 
+## The fast check
+
+A change under `cloud-functions/`, `edge/`, `tests/` or the root config runs
+`.github/workflows/edge.yml` alone — typecheck, 136 tests and the build in
+about a minute. `.github/workflows/test.yml` (the Go suite, ~40 minutes) is
+skipped by `paths-ignore` for exactly these paths, because a change that
+touches no Go file cannot break the original. A change anywhere else still
+runs it.
+
+Locally, `npm run check` is the same minute: typecheck, tests, build.
+
 ## Run it without deploying
 
 ```sh

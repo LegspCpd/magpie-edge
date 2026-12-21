@@ -5,6 +5,21 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+# The Go suite is the original's, and a change that touches no Go file cannot
+# break it: the EdgeOne port's own workflow (.github/workflows/edge.yml) checks
+# its backend in about a minute, where this suite takes forty. A push that
+# changes anything else still runs it.
+paths-ignore:
+  - "cloud-functions/**"
+  - "edge/**"
+  - "tests/**"
+  - "package.json"
+  - "package-lock.json"
+  - "tsconfig.json"
+  - "vitest.config.ts"
+  - "edgeone.json"
+  - ".github/workflows/edge.yml"
+  - "**/*.md"
 
 # On main a run finishes: a release waits for a green run, and one cancelled
 # by every next push left none to wait for (LESSONS.md). A newer push still
