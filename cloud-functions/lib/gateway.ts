@@ -44,6 +44,7 @@ import {
   type PackConfig,
 } from "./middlewarepack.js";
 import { restoreText } from "./plugins.js";
+import { withThinkingBudget } from "./anthropic.js";
 import { agentModelOf, agentOfRequest } from "./agentpack.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
@@ -337,9 +338,20 @@ async function attemptOnce(
   // `middleware-service-tier`: the field this vendor's request carries.
   const withTier: IrRequest = tier ? { ...ir, raw: { ...(ir.raw ?? {}), service_tier: tier } } : ir;
   const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten || tier !== "";
-  const payload = mustTranslate
+  let payload = mustTranslate
     ? new TextEncoder().encode(JSON.stringify(build(from, to, withTier, target.model)))
     : renameModel(rawBody, asked, target.model);
+  // A thinking block with no budget is refused by a strict Anthropic endpoint:
+  // one is filled in, from the effort asked for.
+  if (to === "anthropic") {
+    try {
+      const body = JSON.parse(new TextDecoder().decode(payload)) as Record<string, unknown>;
+      const filled = withThinkingBudget(body);
+      if (filled !== body) payload = new TextEncoder().encode(JSON.stringify(filled));
+    } catch {
+      // bytes that are not JSON are relayed as they are
+    }
+  }
   const headers = upstreamHeaders(clientReq, target, to, ir.stream, key?.key);
 
   const timeout = AbortSignal.timeout(ir.stream ? STREAM_TIMEOUT_MS : WHOLE_TIMEOUT_MS);

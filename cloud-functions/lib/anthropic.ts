@@ -133,6 +133,35 @@ export function parseAnthropicRequest(body: unknown): IrRequest {
   };
 }
 
+/**
+ * A thinking block with no budget gets one.
+ *
+ * A client that sends `{"thinking":{"type":"enabled"}}` (ZCode's bundled rule
+ * for deepseek-flash does, with `output_config.effort`) is refused by a strict
+ * Anthropic endpoint — "enabled.budget_tokens: Field required". The budget comes
+ * from the effort asked for, kept below `max_tokens` when that is smaller, as
+ * the original's gateway does.
+ */
+const BUDGET_OF: Record<string, number> = { minimal: 1024, low: 2048, medium: 8192, high: 16384, xhigh: 24000, max: 32000 };
+
+export function withThinkingBudget(body: Record<string, unknown>): Record<string, unknown> {
+  const thinking = body["thinking"];
+  if (!thinking || typeof thinking !== "object" || Array.isArray(thinking)) return body;
+  const block = thinking as Record<string, unknown>;
+  if (block["type"] !== "enabled") return body;
+  if (typeof block["budget_tokens"] === "number" && (block["budget_tokens"] as number) > 0) return body;
+  const config = body["output_config"];
+  const effort = config && typeof config === "object" ? String((config as Record<string, unknown>)["effort"] ?? "") : "";
+  let budget = BUDGET_OF[effort] ?? BUDGET_OF["medium"]!;
+  const maxTokens = typeof body["max_tokens"] === "number" ? (body["max_tokens"] as number) : 0;
+  if (maxTokens > 0 && budget >= maxTokens) {
+    if (maxTokens > 2048) budget = maxTokens - 1024;
+    else if (maxTokens > 1024) budget = maxTokens - 1;
+    else return body;
+  }
+  return { ...body, thinking: { ...block, budget_tokens: budget } };
+}
+
 export function buildAnthropicRequest(ir: IrRequest, model: string): Json {
   const content: Json[] = [];
   for (const message of ir.messages) {

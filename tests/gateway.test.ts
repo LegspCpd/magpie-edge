@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { handle } from "../cloud-functions/lib/app.js";
 import { MemoryStore } from "../cloud-functions/lib/store.js";
+import { withThinkingBudget } from "../cloud-functions/lib/anthropic.js";
 
 const KEY = "magpie-test";
 
@@ -281,5 +282,58 @@ describe("a stored provider's keys and the rest", () => {
     expect(res.status).toBe(200);
     // The resting member is not asked: its key's rest reached the ordering.
     expect(calls).toEqual(["moonshot"]);
+  });
+});
+
+describe("a thinking block with no budget", () => {
+  it("gets one from the effort it asks for, kept below max_tokens", () => {
+    const low = withThinkingBudget({ thinking: { type: "enabled" }, output_config: { effort: "low" }, max_tokens: 64000 });
+    expect((low.thinking as { budget_tokens: number }).budget_tokens).toBe(2048);
+
+    const tight = withThinkingBudget({ thinking: { type: "enabled" }, output_config: { effort: "high" }, max_tokens: 4000 });
+    expect((tight.thinking as { budget_tokens: number }).budget_tokens).toBe(2976);
+
+    // one that has a budget keeps it, and a disabled one is left alone
+    const kept = withThinkingBudget({ thinking: { type: "enabled", budget_tokens: 5000 } });
+    expect((kept.thinking as { budget_tokens: number }).budget_tokens).toBe(5000);
+    const off = withThinkingBudget({ thinking: { type: "disabled" } });
+    expect(off.thinking).toEqual({ type: "disabled" });
+  });
+
+  it("reaches the vendor in the request's own bytes", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const store = new MemoryStore();
+    // A vendor that speaks the Anthropic protocol itself (z.ai's root): the
+    // client's own bytes are what go out, and they must carry a budget.
+    await store.put("providers.json", [
+      { id: "zai", name: "Z.ai", base: { anthropic: "https://api.z.ai/api/anthropic/v1" }, api: "anthropic", key: "k", models: [{ id: "glm-5.4" }], enabled: true },
+    ]);
+    const answer = await handle({
+      now: () => Date.UTC(2026, 11, 21, 12),
+      request: new Request("https://gw.example/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({
+          model: "zai/glm-5.4",
+          max_tokens: 64000,
+          thinking: { type: "enabled" },
+          output_config: { effort: "low" },
+          messages: [{ role: "user", content: "hi" }],
+        }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a" },
+      store,
+      upstream: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const raw = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : String(init?.body ?? "");
+        sent.push(JSON.parse(raw) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "glm-5.4", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch,
+    });
+    expect(answer.status).toBe(200);
+    const body = sent.find((entry) => (entry as { messages?: unknown }).messages !== undefined)!;
+    expect((body.thinking as { budget_tokens?: number } | undefined)?.budget_tokens).toBe(2048);
   });
 });
