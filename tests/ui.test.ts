@@ -791,3 +791,13 @@ describe("an account's models", () => {
     expect(body.models.some((model: { id: string }) => model.id === "deepseek-v4-pro")).toBe(true);
   });
 });
+
+describe("an allow word inside an overlapping rule", () => {
+  it("does not exempt the secret it overlaps", () => {
+    const out = maskText("sk-q7w8e9r0t1y2u3 ab end", new Map(), ["ab"], ["u3 ab"]);
+    expect(out).not.toContain("sk-q7w8e9r0t1y2u3");
+    // An allowed word on its own still passes.
+    const alone = maskText("ab end", new Map(), ["ab"], []);
+    expect(alone).toBe("ab end");
+  });
+});

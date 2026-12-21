@@ -265,13 +265,18 @@ export function maskText(
   interface Hit {
     start: number;
     end: number;
+    /** Whether this hit, on its own, is a word the operator lets through. */
+    allowed: boolean;
   }
   const hits: Hit[] = [];
   for (const expression of expressions) {
     expression.lastIndex = 0;
     for (let match = expression.exec(text); match !== null; match = expression.exec(text)) {
-      if (match[0].length === 0) expression.lastIndex += 1;
-      else hits.push({ start: match.index, end: match.index + match[0].length });
+      if (match[0].length === 0) {
+        expression.lastIndex += 1;
+        continue;
+      }
+      hits.push({ start: match.index, end: match.index + match[0].length, allowed: allowed(match[0], allow) });
     }
   }
   // Overlapping matches are merged into one span before anything is masked:
@@ -283,9 +288,13 @@ export function maskText(
     const last = spans[spans.length - 1];
     if (last && hit.start <= last.end) {
       last.end = Math.max(last.end, hit.end);
+      // A merged span is let through only when every part of it is allowed:
+      // an allow word sitting in an operator rule must not exempt the secret
+      // the rule overlapped.
+      last.allowed = last.allowed && hit.allowed;
       continue;
     }
-    spans.push({ start: hit.start, end: hit.end });
+    spans.push({ start: hit.start, end: hit.end, allowed: hit.allowed });
   }
 
   let out = "";
@@ -294,7 +303,7 @@ export function maskText(
     if (span.start < at) continue;
     const match = text.slice(span.start, span.end);
     out += text.slice(at, span.start);
-    if (allowed(match, allow)) {
+    if (span.allowed) {
       out += match;
     } else {
       let placeholder = [...masks.entries()].find(([, value]) => value === match)?.[0];
