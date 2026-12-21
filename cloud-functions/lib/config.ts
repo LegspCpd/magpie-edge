@@ -10,7 +10,7 @@
  *    (`provider=key` or `provider=base|key`, comma-separated), `MAGPIE_GROUPS`
  *    (`id=member1,member2`), `MAGPIE_KEYS` (`token`, `token:name:agent`).
  */
-import { keysFromEnv, storedKeys } from "./keys.js";
+import { keyID, keysFromEnv, storedKeys } from "./keys.js";
 import { listAccounts, providersOfAccounts } from "./vendors/accounts.js";
 import { presetByID, providerFromPreset } from "./presets.js";
 import type { Env, GatewayKey, Group, Provider, ProviderKey, RoutingMode } from "./types.js";
@@ -115,21 +115,22 @@ function keysOf(provider: Partial<Provider>): ProviderKey[] {
     if (typeof entry === "string" && entry) out.push({ id: keyIdOf(entry), key: entry });
     else if (entry && typeof entry === "object" && typeof (entry as ProviderKey).key === "string" && (entry as ProviderKey).key) {
       const key = entry as ProviderKey;
-      out.push({ id: key.id || keyIdOf(key.key), key: key.key, name: key.name });
+      // The id is always the hash of the value: a document written with an
+      // older id scheme converges here rather than keeping a rest under an id
+      // nothing else uses.
+      out.push({ id: keyIdOf(key.key), key: key.key, name: key.name });
     }
   }
   if (out.length === 0 && typeof provider.key === "string" && provider.key) out.push({ id: keyIdOf(provider.key), key: provider.key });
   return out;
 }
 
-/** A key's id in the store: a hash of its value, never a prefix of it. */
+/**
+ * A key's id: the same one `keys.ts` gives a gateway key, so a provider key's
+ * rest, its attempt row and the page all name it the same way.
+ */
 export function keyIdOf(key: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < key.length; i += 1) {
-    hash ^= key.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return `pk_${hash.toString(16).padStart(8, "0")}`;
+  return keyID(key);
 }
 
 function orderProviders(providers: Provider[], order: unknown): Provider[] {

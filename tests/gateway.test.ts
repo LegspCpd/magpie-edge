@@ -247,3 +247,39 @@ describe("a group whose first member is resting", () => {
     expect(calls).toEqual(["moonshot"]);
   });
 });
+
+describe("a stored provider's keys and the rest", () => {
+  it("demotes it when its only key is resting", async () => {
+    const store = new MemoryStore();
+    const { keyID } = await import("../cloud-functions/lib/keys.js");
+    await store.put("providers.json", [
+      { id: "stored", name: "Stored", base: { chat: "https://stored.example/v1" }, api: "chat", models: [{ id: "m" }], enabled: true, keys: [{ id: "old-id", key: "sk-stored" }] },
+    ]);
+    await store.put("routing/rests.json", { [`stored:${keyID("sk-stored")}`]: { key: "stored", until: Date.now() + 60_000, kind: "rate_limit", why: "rate limited" } });
+
+    const calls: string[] = [];
+    const upstream = (async (input: string | URL | Request) => {
+      const url = String(input);
+      calls.push(url.includes("stored.example") ? "stored" : "moonshot");
+      return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const res = await handle({
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "group/failover", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "moonshot=sk-b", MAGPIE_GROUPS: "failover=stored/m,moonshot/kimi-k2.5" },
+      store,
+      upstream,
+    });
+
+    expect(res.status).toBe(200);
+    // The resting member is not asked: its key's rest reached the ordering.
+    expect(calls).toEqual(["moonshot"]);
+  });
+});
