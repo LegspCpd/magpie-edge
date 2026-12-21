@@ -21,9 +21,7 @@ import { groupAction, groupsListRoute } from "./groupsapi.js";
 import { heatmapRoute, modelPriceRoute, usageAction, usageRequestsRoute } from "./usageapi.js";
 import { settingsAction } from "./settingsapi.js";
 import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
-import { PACK_PACKAGES } from "./middlewarepack.js";
 import { idOf, pluginProviderListRoute, pluginProviderRoute } from "./pluginproviders.js";
-import { TOOL_SPECS } from "./toolpack.js";
 import { hostedPackages, pageArrangeRoute, pageFramedRoute, pageOptionsRoute, pageReadRoute, pluginPagesRoute, serveHostedFile } from "./pluginhost.js";
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
@@ -364,32 +362,17 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     // subscriptions are served natively and four middleware are policy this
     // gateway runs; the rest say what they still need.
     const market = await registry(env);
-    const native = new Set(VENDORS.filter((vendor) => !vendor.unavailable).map((vendor) => vendor.pkg));
-    const policy = new Set([
-      "@magpie-community/middleware-system-prompt",
-      "@magpie-community/middleware-model-map",
-      "@magpie-community/middleware-param-override",
-      "@magpie-community/middleware-word-guard",
-      "@magpie-community/middleware-think-tags",
-      // `lib/middlewarepack.ts`: the ones that thin a history, guard it,
-      // narrow tools, order the candidates, notify or recall.
-      ...Object.keys(PACK_PACKAGES),
-      // Every tool plugin: the MCP server's own tools (`lib/toolpack.ts`),
-      // the calculator, and the search backends (`lib/searchapi.ts`).
-      "@magpie-community/tools-calc",
-      "@magpie-community/tools-search1api",
-      "@magpie-community/tools-searchapi",
-      "@magpie-community/tools-dots-search",
-      ...TOOL_SPECS.map((tool) => tool.plugin),
-    ]);
-    // A page package whose HTML this deployment serves is one it runs.
+    // A page package whose HTML this deployment serves — from its own
+    // package, or drawn by `lib/pagepack.ts` — is one it runs.
     const hosted = await hostedPackages(env);
     // The subscription plugins: a provider adapter each, and the endpoints the
     // operator has pasted so far.
-    const credentialed = new Set(((settings["pluginProviders"] ?? {}) as Record<string, unknown> ? Object.keys((settings["pluginProviders"] ?? {}) as Record<string, unknown>) : []));
+    const credentialed = new Set(Object.keys(((settings["pluginProviders"] ?? {}) as Record<string, unknown>)));
     const installed = market.registry.plugins
       .filter((entry) => typeof entry.package === "string" && entry.package.length > 0)
-      .map((entry) => ({
+      .map((entry) => {
+        const runs = entry.kind === "page" ? hosted.has(entry.package) : true;
+        return {
         spec: entry.package,
         id: entry.package,
         // The provider id the gateway serves it under, when it serves it.
@@ -405,12 +388,17 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
         installed: true,
         // Installed is what the marketplace holds; ready is what this
         // deployment can actually run.
-        ready: native.has(entry.package) || policy.has(entry.package) || hosted.has(entry.package) || !entry.kind || entry.kind === "provider",
-        why: native.has(entry.package) || policy.has(entry.package) || hosted.has(entry.package) || !entry.kind || entry.kind === "provider" ? "" : "installed from the marketplace, and served by a machine's OpenCode host or its own service: this deployment lists it and does not run it",
+        ready: runs,
+        why: runs ? "" : "this deployment draws no page for it yet",
         // A subscription plugin serves once the operator pastes the endpoint
         // their own account carries; the adapter is here either way.
+        // A page is ready when there is something to serve for it; a
+        // subscription plugin serves once the operator pastes the endpoint
+        // their own account carries (its adapter is here either way), and an
+        // agent plugin serves its row and the model it routes by.
         ...(!entry.kind || entry.kind === "provider" ? { needsBase: !credentialed.has(entry.package) } : {}),
-      }));
+        };
+      });
 
     return json({
       plugins: [
@@ -428,6 +416,10 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
           autoUpdated: true,
           off: !pluginState([plugin], settings)[plugin.id]?.enabled,
           builtin: true,
+          installed: true,
+          // Shipped with the deployment: it runs here.
+          ready: true,
+          why: "",
           ...pluginState([plugin], settings)[plugin.id],
         })),
       ],
