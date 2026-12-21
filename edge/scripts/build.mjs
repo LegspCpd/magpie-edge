@@ -66,12 +66,15 @@ async function bundleFunction() {
   console.log(`  function → edge/dist/cloud-functions/[default].js (${kb(bytes)})`);
 
   const inputs = Object.keys(result.metafile.inputs);
-  const outside = inputs.filter((input) => !input.startsWith("cloud-functions/"));
+  // The function's own sources live under cloud-functions/; a bundled npm
+  // package comes from node_modules, which is expected (Neon's driver is
+  // bundled, the platform's Blob SDK is external).
+  const outside = inputs.filter((input) => !input.startsWith("cloud-functions/") && !input.startsWith("node_modules/"));
   if (outside.length > 0) {
     throw new Error(`the function imports from outside cloud-functions/: ${outside.join(", ")}`);
   }
 
-  for (const input of inputs) {
+  for (const input of inputs.filter((entry) => entry.startsWith("cloud-functions/"))) {
     const text = await readText(path.join(root, input));
     for (const module of FORBIDDEN) {
       if (text.includes(`"${module}"`) || text.includes(`'${module}'`)) {
