@@ -877,6 +877,11 @@ function protocolOfPath(path: string): Protocol {
 }
 
 function modelList(providers: Provider[], groups: Group[], url: URL): unknown {
+  // `?kind=` asks for the embedding and rerank models a vendor serves beside
+  // its chat ones; this deployment serves chat models, so a kind it has none
+  // of is an empty list rather than every model it does have (upstream #10417).
+  const kind = (url.searchParams.get("kind") ?? "").toLowerCase();
+  if (kind && kind !== "chat" && kind !== "text") return { object: "list", data: [] };
   const data: Record<string, unknown>[] = [];
   const created = 0;
   for (const provider of providers) {

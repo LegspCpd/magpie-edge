@@ -47,7 +47,12 @@ export async function loadPin(env: Env, session: string, now: number): Promise<P
 export async function savePin(env: Env, session: string, target: Target, until: number): Promise<void> {
   if (!session) return;
   try {
-    await env.store.put(`${PREFIX}${encodeURIComponent(session)}.json`, { ref: targetRef(target), until } satisfies Pin);
+    const key = `${PREFIX}${encodeURIComponent(session)}.json`;
+    // A turn that finishes late must not put an expired pin back over a fresher
+    // one another turn already wrote (upstream #11020).
+    const held = (await env.store.get(key).catch(() => undefined)) as Pin | undefined;
+    if (held && typeof held.until === "number" && held.until > until) return;
+    await env.store.put(key, { ref: targetRef(target), until } satisfies Pin);
   } catch {
     // A pin that cannot be written is a conversation that may move: not a
     // failed turn.
