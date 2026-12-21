@@ -24,6 +24,7 @@ import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKe
 import { keyAllows, keyID } from "./keys.js";
 import { budgetVerdict } from "./budget.js";
 import { loadSettings } from "./ui.js";
+import { exportSpan, exporterOf } from "./otlp.js";
 import { refreshAccounts } from "./vendors/accounts.js";
 import { BUILTINS, activeHooks, allowWords, ruleWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
 
@@ -459,6 +460,13 @@ async function record(
     session,
   };
   await recordUsage(env, row);
+  // A collector the operator named gets the span; it is never waited on.
+  try {
+    const endpoint = exporterOf(env, (await loadSettings(env)) as Record<string, unknown>);
+    if (endpoint) await exportSpan(env, endpoint, row);
+  } catch {
+    // A settings file that cannot be read means no export, not a failed turn.
+  }
 }
 
 /** The keys a provider may be asked on: its list, or the one it was saved with. */

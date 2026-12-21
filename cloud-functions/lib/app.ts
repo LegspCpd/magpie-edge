@@ -24,6 +24,9 @@ import { gatewayCallRoute, pluginPagesRoute, pluginsNpmRoute } from "./pagesapi.
 import { maskingRoute } from "./maskingapi.js";
 import { machinePage } from "./emptypages.js";
 import { conversationsRoute } from "./conversations.js";
+import { artifactsRoute, servePage } from "./artifacts.js";
+import { ollamaChat, ollamaShow, ollamaTags, ollamaVersion } from "./ollama.js";
+import { mcpHub } from "./mcphub.js";
 import { memoryMCP, memoryRoute } from "./memoryapi.js";
 import { agentDeleteRoute, agentSyncRoute, librarySyncRoute, sessionSyncRoute } from "./syncapi.js";
 import { accountModels, arrange, balance, keysAction, listModels, providerAction, revealKey } from "./providerapi.js";
@@ -144,6 +147,23 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
     // first turn, and it holds no secret.
     return json(modelList(catalog.providers, catalog.groups, url));
   }
+  // A page an agent published, served as itself (the page is the user's own).
+  const pagePath = /^\/a\/([A-Za-z0-9-]+)$/.exec(path);
+  if (req.method === "GET" && pagePath) return servePage(env, pagePath[1]);
+
+  // The Ollama API, for a client that takes a custom endpoint only as one.
+  if (req.method === "GET" && path === "/api/version") return ollamaVersion();
+  if (req.method === "GET" && path === "/api/tags") return ollamaTags(catalog);
+  if (req.method === "POST" && path === "/api/show") {
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: body.message }, body.status);
+    return ollamaShow(catalog, String((body.value as Record<string, unknown>).name ?? (body.value as Record<string, unknown>).model ?? ""));
+  }
+  if (req.method === "POST" && (path === "/api/chat" || path === "/api/generate")) {
+    if (!auth.ok) return json({ error: auth.message ?? "unauthorized" }, auth.status ?? 401);
+    return ollamaChat(req, env, catalog, auth.caller!, handleCompletion, path === "/api/generate");
+  }
+
   const modelPath = /^\/(?:v1\/)?models\/(.+)$/.exec(path);
   if (req.method === "GET" && modelPath) {
     const asked = decodeURIComponent(modelPath[1]);
@@ -317,6 +337,21 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   if (req.method === "POST" && callerKeyAction) {
     return keyAction(callerKeyAction[1], req, env, catalog, isAdmin(env, caller));
   }
+  if (path === "/api/artifacts") {
+    return artifactsRoute(env, req, url, isAdmin(env, caller));
+  }
+  if (req.method === "GET" && path === "/v1/magpie/quotas") {
+    // No subscription allowance is read here: a deployment pools keys, and a
+    // key's balance is asked for by its provider (provider/balance).
+    return json({ quotas: [], at: env.now() });
+  }
+  if (req.method === "GET" && path === "/v1/magpie/concurrency") {
+    return json({ concurrency: 0, queued: 0 });
+  }
+  if (req.method === "GET" && path === "/v1/magpie/limit") {
+    const budget = caller.key?.budget ?? {};
+    return json({ requests: caller.key?.maxRequests ?? 0, used: caller.key?.used ?? 0, tokens: budget.tokens ?? 0, cost: budget.cost ?? 0 });
+  }
   if (req.method === "GET" && path === "/api/status") {
     return json({ version: VERSION, providers: catalog.providers.length, groups: catalog.groups.length, keys: catalog.keys.length });
   }
@@ -404,6 +439,9 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   // same one after a reinstall) can apply it: agents' configs, the library,
   // and the agents' own session rows.
   if (path.startsWith("/api/sync/")) {
+    // A machine's own state — an agent's config, MCP servers' headers and env,
+    // sessions — is the operator's: a gateway key reads and writes none of it.
+    if (!isAdmin(env, caller)) return json({ error: "only an admin token may read or change a machine's synced state" }, 403);
     const rest = path.slice("/api/sync/".length);
     if (rest === "library") return librarySyncRoute(env, req, isAdmin(env, caller));
     if (rest === "sessions") return sessionSyncRoute(env, req, isAdmin(env, caller));
@@ -414,6 +452,11 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
       return agentSyncRoute(env, req, id, isAdmin(env, caller));
     }
     return json({ error: `no sync route ${rest}` }, 404);
+  }
+
+  // One MCP server for every agent: the tools this deployment offers.
+  if (path === "/mcp") {
+    return mcpHub(env, req, catalog, { admin: isAdmin(env, caller) }, env.store.persistent !== false);
   }
 
   // Memory: the notes an agent keeps, over MCP and for the page.

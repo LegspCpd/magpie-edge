@@ -51,6 +51,44 @@ describe("an agent's config, kept on the deployment", () => {
   });
 });
 
+describe("the machine's synced state belongs to the operator", () => {
+  it("is refused to a plain gateway key, for reads as well as writes", async () => {
+    const store = new MemoryStore();
+    await post("/api/sync/library", { instructions: { claude: "secret-bearing instructions" } }, store);
+    for (const [path, init] of [
+      ["/api/sync/library", {}],
+      ["/api/sync/agents", {}],
+      ["/api/sync/sessions", {}],
+    ] as const) {
+      const res = await call(path, init, store, KEY);
+      expect(res.status, path).toBe(403);
+    }
+  });
+
+  it("refuses an upload that names no agent", async () => {
+    const store = new MemoryStore();
+    const res = await call("/api/sync/agents", { method: "PUT", body: JSON.stringify({ name: "x" }) }, store);
+    expect(res.status).toBe(405);
+    expect(((await res.json()) as Record<string, any>).error).toContain("/api/sync/agents/<id>");
+  });
+
+  it("keeps the stored sessions when the read before a merge fails", async () => {
+    const store = new MemoryStore();
+    await post("/api/sync/sessions", { agent: "claude", sessions: [{ id: "keep", at: NOW - 1000, turns: 2 }] }, store);
+    const realGet = store.get.bind(store);
+    store.get = async (name: string) => {
+      if (name.startsWith("sync/sessions/")) throw new Error("store unavailable");
+      return realGet(name);
+    };
+    const res = await post("/api/sync/sessions", { agent: "claude", sessions: [{ id: "new", at: NOW - 500, turns: 1 }] }, store);
+    expect(res.status).toBe(500);
+
+    store.get = realGet;
+    const listed = (await (await call("/api/sync/sessions", {}, store)).json()) as Record<string, any>;
+    expect(listed.sessions.map((session: { id: string }) => session.id)).toEqual(["keep"]);
+  });
+});
+
 describe("the library, kept on the deployment", () => {
   it("round-trips instructions, servers and skills", async () => {
     const store = new MemoryStore();

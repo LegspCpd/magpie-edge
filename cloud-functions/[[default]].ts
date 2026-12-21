@@ -42,6 +42,10 @@ async function store(env: Record<string, string | undefined>): Promise<Store> {
       cachedStore = pg;
       return pg;
     }
+    // A database was named and could not be used: answering from Blob would
+    // hide a misconfiguration behind a deployment that looks like it works.
+    cachedStore = new RefusingStore(`DATABASE_URL is set but is not a usable Postgres URL (expected postgres:// or postgresql://): ${database.slice(0, 24)}…`);
+    return cachedStore;
   }
   try {
     const mod = (await import("@edgeone/pages-blob")) as { getStore?: (name: string) => BlobLike };
@@ -51,6 +55,30 @@ async function store(env: Record<string, string | undefined>): Promise<Store> {
     cachedStore = new MemoryFallback();
   }
   return cachedStore;
+}
+
+/** A store that refuses every call with the reason the configuration is wrong. */
+class RefusingStore implements Store {
+  readonly persistent = false;
+  constructor(private readonly why: string) {}
+  private fail(): never {
+    throw new Error(this.why);
+  }
+  async get(): Promise<unknown> {
+    this.fail();
+  }
+  async put(): Promise<void> {
+    this.fail();
+  }
+  async append(): Promise<void> {
+    this.fail();
+  }
+  async tail(): Promise<unknown[]> {
+    this.fail();
+  }
+  async list(): Promise<string[]> {
+    this.fail();
+  }
 }
 
 class MemoryFallback implements Store {

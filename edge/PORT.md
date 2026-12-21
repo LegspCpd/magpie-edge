@@ -39,7 +39,7 @@ Measured by `git ls-files '*.go' | xargs wc -l`, newest first.
 | `netproxy` | 10,340 | Proxies, tunnels, HTTP/1.1 choices | **partly**: a provider's proxy can be set in its config; tunnel modes are **n/a** |
 | `access` | 8,724 | Gateway keys and their limits | **ported** in `lib/keys.ts`, `callerkeys.ts` |
 | `memory` | 8,341 | The memory MCP server and its digest | **ported** in `lib/memoryapi.ts`: `/mcp/memory` (tools `memory_add`, `memory_search`) and the Memory page's reads over Blob. The digest written into an agent's instructions stays the machine's |
-| `artifact` | 8,190 | Pages agents publish for the user | **pending** (the pages themselves are static, so a Blob-backed host fits) |
+| `artifact` | 8,190 | Pages agents publish for the user | **ported** in `lib/artifacts.ts`: `POST /api/artifacts` stores a page, `/a/<ref>` serves it with a strict sandbox, `GET /api/artifacts` lists them |
 | `backup` | 7,400 | Sealed backup files | **pending**: export/import over Blob holds no secrets |
 | `codexcat` | 5,462 | Codex's own file formats | **n/a (machine)** |
 | `appdir` | 4,850 | Where magpie keeps its files | **n/a**: a function has no files; the Blob store takes its place |
@@ -47,7 +47,7 @@ Measured by `git ls-files '*.go' | xargs wc -l`, newest first.
 | `usageapi` | 3,543 | The remote usage API | **ported** in `lib/usageapi.ts` |
 | `routes` | 2,699 | Routing strategies | **ported** in `lib/routing.ts` (order, rotation, least-used, weight, smart, cheapest, speed) |
 | `budget` | 2,694 | Per-key spend caps | **ported** in `lib/budget.ts`: a key's tokens or dollars in a window, checked against the ledger before its request goes out (`caller-keys/budget-key` sets it) |
-| `otlp` | 2,663 | OpenTelemetry export | **pending**: an OTLP/HTTP JSON exporter is small |
+| `otlp` | 2,663 | OpenTelemetry export | **ported** in `lib/otlp.ts`: one span per request to `${OTEL_EXPORTER_OTLP_ENDPOINT}/v1/traces` (OTLP/JSON), best effort |
 | `masking` | 2,494 | The masking rules editor | **ported** in `maskingapi.ts` |
 | `fasttools`, `skillscan`, `imgmask`, `ppocr`, `imagemcp`, `browsermcp` | 13,000 | Agent-side helpers, local OCR, a browser bridge | **n/a (machine)** |
 

@@ -60,7 +60,7 @@ export interface SessionRow {
 /** `PUT /api/sync/agents/<id>` and its reads. */
 export async function agentSyncRoute(env: Env, req: Request, id: string, isAdmin: boolean): Promise<Response> {
   if (req.method === "GET" && !id) {
-    const keys = (await env.store.list(AGENTS).catch(() => [] as string[])).sort();
+    const keys = (await env.store.list(AGENTS)).sort();
     const rows = await Promise.allSettled(keys.map((key) => env.store.get(key)));
     const agents: AgentSnapshot[] = [];
     for (const row of rows) {
@@ -72,11 +72,15 @@ export async function agentSyncRoute(env: Env, req: Request, id: string, isAdmin
     return json({ agents, total: agents.length });
   }
   if (req.method === "GET") {
-    const found = await env.store.get(`${AGENTS}${encodeURIComponent(id)}.json`).catch(() => undefined);
+    const found = await env.store.get(`${AGENTS}${encodeURIComponent(id)}.json`);
     if (!found || (found as { deleted?: boolean }).deleted) return json({ error: `no agent ${id}` }, 404);
     return json({ agent: found });
   }
   if (!isAdmin) return json({ error: "only an admin token may upload an agent's snapshot" }, 403);
+  if (!id) {
+    // The collection is not a place to write: PUT /api/sync/agents/<id> is.
+    return json({ error: "name the agent: PUT /api/sync/agents/<id>" }, 405);
+  }
   const body = await readJson(req, 8 * 1024 * 1024);
   if (!body.ok) return json({ error: body.message }, body.status);
   const input = body.value as Partial<AgentSnapshot>;
@@ -96,7 +100,7 @@ export async function agentSyncRoute(env: Env, req: Request, id: string, isAdmin
 export async function agentDeleteRoute(env: Env, id: string, isAdmin: boolean): Promise<Response> {
   if (!isAdmin) return json({ error: "only an admin token may remove an agent's snapshot" }, 403);
   const key = `${AGENTS}${encodeURIComponent(id)}.json`;
-  const existing = await env.store.get(key).catch(() => undefined);
+  const existing = await env.store.get(key);
   if (!existing) return json({ error: `no agent ${id}` }, 404);
   // The store has no delete in this build: an emptied snapshot is not one.
   await env.store.put(key, { deleted: true, at: env.now() });
@@ -106,7 +110,7 @@ export async function agentDeleteRoute(env: Env, id: string, isAdmin: boolean): 
 /** `POST /api/sync/library` and `GET`, the library a machine applies. */
 export async function librarySyncRoute(env: Env, req: Request, isAdmin: boolean): Promise<Response> {
   if (req.method === "GET") {
-    const found = await env.store.get(LIBRARY).catch(() => undefined);
+    const found = await env.store.get(LIBRARY);
     return json({ library: found ?? null });
   }
   if (!isAdmin) return json({ error: "only an admin token may upload the library" }, 403);
@@ -129,7 +133,7 @@ export async function librarySyncRoute(env: Env, req: Request, isAdmin: boolean)
 /** `POST /api/sync/sessions` and `GET`, one agent's sessions. */
 export async function sessionSyncRoute(env: Env, req: Request, isAdmin: boolean): Promise<Response> {
   if (req.method === "GET") {
-    const keys = (await env.store.list(SESSIONS).catch(() => [] as string[])).sort();
+    const keys = (await env.store.list(SESSIONS)).sort();
     const rows = await Promise.allSettled(keys.map((key) => env.store.get(key)));
     const sessions: SessionRow[] = [];
     for (const row of rows) {
@@ -164,7 +168,9 @@ export async function sessionSyncRoute(env: Env, req: Request, isAdmin: boolean)
   // One document per agent, merged by id, newest first: a re-upload of the
   // same session updates it rather than duplicating it.
   const key = `${SESSIONS}${encodeURIComponent(agent)}.json`;
-  const before = (await env.store.get(key).catch(() => undefined)) as SessionRow[] | undefined;
+  // A read that fails is unknown: writing the new batch over it would replace
+  // the agent's stored history with one upload.
+  const before = (await env.store.get(key)) as SessionRow[] | undefined;
   const byId = new Map<string, SessionRow>();
   for (const row of Array.isArray(before) ? before : []) byId.set(row.id, row);
   for (const row of incoming) byId.set(row.id, row);

@@ -313,6 +313,7 @@ export const UI_SERVED: readonly string[] = [
   "artifacts",
   "memory",
   "memory/remove",
+  "artifacts",
   "davsync",
 ];
 
