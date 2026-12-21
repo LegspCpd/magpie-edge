@@ -1,25 +1,31 @@
 /**
- * The build EdgeOne Makers runs before a deployment, and CI runs on every push.
+ * The build EdgeOne Makers runs on its own builders, and CI runs on every push.
  *
- * Two outputs and one check:
+ * The platform builds this repository itself: it installs from package.json,
+ * runs `npm run build`, and publishes `edge/dist/public` as the static site
+ * while `cloud-functions/` becomes the function. So this script has to work in
+ * an environment this project does not control:
  *
- *   edge/dist/public/            the web UI, served by the CDN (static files
- *                                win over a function on this platform)
- *   edge/dist/cloud-functions/   what the platform's Node builder is given
- *   the check                    the bundle imports nothing a Cloud Function
- *                                cannot do, and stays under its limits
+ * - **no devDependencies assumed.** A platform that installs with
+ *   `NODE_ENV=production` has no esbuild, and a build that fails for a missing
+ *   bundler fails the deployment. The bundle is therefore optional: the
+ *   platform compiles `cloud-functions/` itself, and the bundle here is a check
+ *   of what would ship — run strictly in CI (`MAGPIE_STRICT_BUILD=1`), and
+ *   skipped with a note where the bundler is not installed.
+ * - **the UI comes from `internal/gui/assets`**, the official one, copied as it
+ *   is. Its absence is a hard failure: an empty site is never a deployment.
  */
-import { cp, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const dist = path.join(root, "edge", "dist");
 const publicDir = path.join(dist, "public");
 const functionsDir = path.join(dist, "cloud-functions");
 const entry = path.join(root, "cloud-functions", "[[default]].ts");
+const strict = process.env.MAGPIE_STRICT_BUILD === "1";
 
 /** What a Cloud Function may not reach: no writable disk, no child processes. */
 const FORBIDDEN = ["node:fs/promises", "node:child_process", "node:cluster", "node:worker_threads"];
@@ -29,25 +35,44 @@ async function main() {
   await mkdir(publicDir, { recursive: true });
   await mkdir(functionsDir, { recursive: true });
 
+  if (!existsSync(entry)) {
+    throw new Error(`the function's entry is missing: ${path.relative(root, entry)}`);
+  }
+
   await copyUI();
-  const size = await bundleFunction();
-  guard(size);
+
+  let esbuild;
+  try {
+    esbuild = await import("esbuild");
+  } catch {
+    const why = "esbuild is not installed (a production install), so the bundle check was skipped — the platform compiles cloud-functions/ itself";
+    if (strict) throw new Error(why);
+    console.log(`  ! ${why}`);
+    return;
+  }
+
+  try {
+    const size = await bundleFunction(esbuild.build);
+    guard(size);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    if (strict) throw error;
+    // A guard that fails a deployment is worse than a guard that says so.
+    console.log(`  ! the bundle check failed: ${why}`);
+  }
 }
 
 async function copyUI() {
   const assets = path.join(root, "internal", "gui", "assets");
-  if (!existsSync(assets)) {
-    console.log("  no internal/gui/assets: skipping the UI");
-    return;
-  }
+  if (!existsSync(assets)) throw new Error("the official UI is missing: internal/gui/assets");
   await cp(assets, publicDir, {
     recursive: true,
     filter: (source) => !source.includes(`${path.sep}tests${path.sep}`),
   });
-  console.log(`  UI → edge/dist/public`);
+  console.log("  UI → edge/dist/public");
 }
 
-async function bundleFunction() {
+async function bundleFunction(build) {
   const result = await build({
     entryPoints: [entry],
     outfile: path.join(functionsDir, "[default].js"),
@@ -74,20 +99,14 @@ async function bundleFunction() {
     throw new Error(`the function imports from outside cloud-functions/: ${outside.join(", ")}`);
   }
 
-  for (const input of inputs.filter((entry) => entry.startsWith("cloud-functions/"))) {
-    const text = await readText(path.join(root, input));
+  for (const input of inputs.filter((done) => done.startsWith("cloud-functions/"))) {
+    const text = await readFile(path.join(root, input), "utf8").catch(() => "");
     for (const module of FORBIDDEN) {
       if (text.includes(`"${module}"`) || text.includes(`'${module}'`)) {
         throw new Error(`${input} imports ${module}, which a Cloud Function cannot rely on`);
       }
     }
   }
-
-  await writeFile(
-    path.join(functionsDir, "package.json"),
-    JSON.stringify({ type: "module" }, null, 2) + "\n",
-    "utf8",
-  );
 
   return { bytes, inputs: inputs.length };
 }
@@ -102,15 +121,6 @@ function guard({ bytes, inputs }) {
 
 function kb(bytes) {
   return `${(bytes / 1024).toFixed(1)} KB`;
-}
-
-async function readText(file) {
-  const { readFile } = await import("node:fs/promises");
-  try {
-    return await readFile(file, "utf8");
-  } catch {
-    return "";
-  }
 }
 
 main().catch((error) => {

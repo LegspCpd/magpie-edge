@@ -60,6 +60,31 @@ jobs:
       - name: Build (UI + function bundle, with its guards)
         run: npm run build
 
+  platform-build:
+    # The platform builds this repository itself: it installs from package.json
+    # with production dependencies only, runs the build, and publishes
+    # edge/dist/public. This job runs exactly that, so a build that would fail
+    # there fails here first.
+    name: the platform's own build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install as the platform does
+        run: NODE_ENV=production npm ci --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      - name: The site is there
+        run: |
+          test -f edge/dist/public/index.html
+          test -f edge/dist/public/app.js
+      - name: The function's sources are there
+        run: |
+          test -f 'cloud-functions/[[default]].ts'
+          test -d cloud-functions/lib
+
   contract:
     name: EdgeOne contract
     runs-on: ubuntu-latest

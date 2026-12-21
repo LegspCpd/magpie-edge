@@ -138,6 +138,28 @@ runs it.
 
 Locally, `npm run check` is the same minute: typecheck, tests, build.
 
+## Deploying the way the platform does it
+
+EdgeOne Makers builds this repository on its own builders: connect the
+repository, then fill in
+
+| Field | Value |
+| --- | --- |
+| Install command | `npm ci --no-audit --no-fund \|\| npm install --no-audit --no-fund` |
+| Build command | `npm run build` |
+| Output directory | `edge/dist/public` |
+| Node version | `20.19.0` (what `edgeone.json` says) |
+| Environment variables | `MAGPIE_KEYS`, and whatever else from the table above |
+
+Nothing is built here or on GitHub Actions before the platform sees it: the
+build reads `edgeone.json`, copies the official UI from `internal/gui/assets`
+to `edge/dist/public`, and the platform compiles `cloud-functions/` into the
+function. **The build does not need devDependencies** — a production install
+has no esbuild, so the bundle check is skipped with a note (CI runs it
+strictly, with `MAGPIE_STRICT_BUILD=1`). The `platform-build` CI job runs
+exactly this flow (`NODE_ENV=production npm ci && npm run build`) so a deploy
+cannot fail on something CI did not see.
+
 ## Run it without deploying
 
 ```sh
