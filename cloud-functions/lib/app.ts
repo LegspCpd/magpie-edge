@@ -69,6 +69,7 @@ const WRITE_PATHS = [
   "/api/plugins/provider",
   "/api/agents/",
   "/api/sessions/reads",
+  "/api/plugin-signin",
 ];
 
 export interface AppContext {
@@ -718,6 +719,41 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   if (path === "/api/memory" || path.startsWith("/api/memory/")) {
     return memoryRoute(env, req, url, admin);
+  }
+
+  // A plugin's sign-in, as the Add sheet drives it: the vendor's own page gave
+  // the operator a key (or a cookie), and this is where it is handed over.
+  if (req.method === "POST" && (path === "/api/plugin-signin" || path === "/api/plugin-signin/prompt")) {
+    const body = await readJson(req);
+    if (!body.ok) return json({ error: body.message }, body.status);
+    const input = (body.value ?? {}) as { provider?: unknown; key?: unknown; cookie?: unknown; value?: unknown };
+    // The first ask is the sheet deciding what to draw; there is nothing to
+    // ask the operator beyond the key field itself.
+    if (path.endsWith("/prompt")) {
+      if (input.key === undefined && input.value === undefined) return json({});
+      return json({ ok: true, inputs: {} });
+    }
+    const provider = String(input.provider ?? "");
+    const vendor = (await import("./vendors/specs.js")).vendorByID(provider);
+    if (!vendor) {
+      return json(
+        {
+          error: `${provider} is a marketplace plugin without a bespoke adapter here: add it from 供应商 with the Base URL and key its account uses, and it serves from then on`,
+          code: "no_endpoint",
+        },
+        409,
+      );
+    }
+    const credential = typeof input.key === "string" && input.key ? input.key : String(input.cookie ?? "");
+    if (!credential) return json({ error: "paste the key (or cookie) the vendor's page gave you" }, 400);
+    const { importAccount } = await import("./vendors/accounts.js");
+    const done = await importAccount(
+      env.store,
+      vendor.importKind === "cookie" ? { vendor: vendor.id, cookie: credential } : { vendor: vendor.id, key: credential },
+      env.now(),
+    );
+    if (!done.ok) return json({ error: done.error ?? "that credential was not taken" }, done.status ?? 400);
+    return json({ state: "done", agent: vendor.id, user: done.account?.label ?? vendor.name, token: true });
   }
 
   // Which agents' own session history the window may read. A deployment keeps

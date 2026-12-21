@@ -19,6 +19,8 @@ export interface Catalog {
   providers: Provider[];
   groups: Group[];
   keys: GatewayKey[];
+  /** The provider ids that came from an imported sign-in. */
+  accountProviders?: string[];
 }
 
 /** `GET /api/state` — what the page reads before it draws anything. */
@@ -86,12 +88,15 @@ export async function stateRoute(env: { store: Store; vars: Record<string, strin
  * The marketplace's subscription plugins as the Add sheet wants them: one row
  * each, with the package it came from and the id its provider has here.
  */
-async function pluginRows(env: { store: Store; vars?: Record<string, string | undefined>; now?: () => number; upstream?: typeof fetch } | undefined): Promise<Record<string, unknown>[]> {
+async function pluginRows(
+  env: { store: Store; vars?: Record<string, string | undefined>; now?: () => number; upstream?: typeof fetch } | undefined,
+  signedIn: string[] = [],
+): Promise<Record<string, unknown>[]> {
   if (!env) return [];
   const { subscriptionPlugins } = await import("./pluginproviders.js");
   const { VENDORS } = await import("./vendors/specs.js");
   const marketplace = await subscriptionPlugins(env as unknown as Parameters<typeof subscriptionPlugins>[0]).catch(() => []);
-  const rows = marketplace.map((plugin) => ({
+  const rows: Record<string, unknown>[] = marketplace.map((plugin) => ({
     id: plugin.id,
     pid: plugin.id,
     name: plugin.name,
@@ -105,7 +110,19 @@ async function pluginRows(env: { store: Store; vars?: Record<string, string | un
   for (const vendor of VENDORS) {
     if (vendor.unavailable) continue;
     if (rows.some((row) => row.id === vendor.id)) continue;
-    rows.push({ id: vendor.id, pid: vendor.id, name: vendor.name, icon: vendor.id, spec: vendor.pkg, importable: true, single: false });
+    rows.push({
+      id: vendor.id,
+      pid: vendor.id,
+      name: vendor.name,
+      icon: vendor.id,
+      spec: vendor.pkg,
+      importable: true,
+      single: false,
+      // The way in, as the sheet draws it: one method, the key or cookie the
+      // vendor's own page gave the operator.
+      methods: [{ type: "api", label: vendor.importFrom ?? "Paste the key", keyless: false, keyAsked: false }],
+      signedIn: signedIn.includes(vendor.id),
+    });
   }
   return rows;
 }
@@ -156,7 +173,11 @@ export async function providersRoute(
   url: URL,
   options: { revealHeaders?: boolean; env?: { store: Store; vars?: Record<string, string | undefined>; now?: () => number; upstream?: typeof fetch; waitUntil?: (promise: Promise<unknown>) => void } } = {},
 ): Promise<Response> {
-  const providers = catalog.providers.map((provider) => providerCard(provider, options.revealHeaders === true));
+  const providers = catalog.providers.map((provider) => ({
+    ...providerCard(provider, options.revealHeaders === true),
+    // The page reads which vendors are signed in through a plugin from this.
+    ...((catalog.accountProviders ?? []).includes(provider.id) ? { account: { agent: provider.id } } : {}),
+  }));
   const models = catalog.providers.filter((provider) => provider.enabled).reduce((sum, provider) => sum + provider.models.length, 0);
   return json({
     // The Gateway page reads its own state from this answer (`providers.gateway`):
@@ -189,7 +210,7 @@ export async function providersRoute(
     })),
     // The providers the installed plugins sign in to: the Add sheet's own
     // "From plugins" section, and the rows the Providers page draws for them.
-    plugins: await pluginRows(options.env),
+    plugins: await pluginRows(options.env, catalog.accountProviders ?? []),
     groups: catalog.groups,
     // What the Add sheet asks before it shows a preset: everything here is
     // served by this deployment, so nothing is "coming".
