@@ -14,6 +14,8 @@ import type { Group, Provider, RoutingMode, Store } from "./types.js";
 export interface GroupPool {
   groups: Group[];
   providers: Provider[];
+  /** The ledger's newest rows, so a cleared ledger is empty here too. */
+  recent?: (limit: number) => Promise<{ at: number; provider: string; model: string; status: number; millis: number; agent: string; attempts?: unknown }[]>;
   /** The groups the store holds: the only ones a write may change. */
   storedGroups?: Group[];
 }
@@ -174,7 +176,7 @@ export async function groupAction(action: string, req: Request, store: Store, po
     }
     case "history": {
       // The route history of a group's members: the ledger's rows, newest first.
-      const rows = await historyOf(store);
+      const rows = await historyOf(store, pool.recent);
       return json({ rows: rows.filter((row) => typeof row.model === "string"), jsRoutings: [] });
     }
     case "found":
@@ -329,7 +331,20 @@ function modeOf(value: unknown): RoutingMode {
   return known.includes(mode) ? mode : "order";
 }
 
-async function historyOf(store: Store): Promise<Record<string, unknown>[]> {
+async function historyOf(store: Store, recent?: (limit: number) => Promise<{ at: number; provider: string; model: string; status: number; millis: number; agent: string; attempts?: unknown }[]>): Promise<Record<string, unknown>[]> {
+  if (recent) {
+    // The same rows the Usage page reads, so a cleared ledger is empty here too.
+    return (await recent(100)).map((row) => ({
+      at: row.at,
+      model: row.model,
+      provider: row.provider,
+      status: row.status,
+      millis: row.millis,
+      agent: row.agent,
+      attempts: row.attempts ?? [],
+      ref: row.provider && row.model ? `${row.provider}/${row.model}` : "",
+    }));
+  }
   const keys = (await store.list("usage/row/").catch(() => [] as string[])).sort().slice(-100).reverse();
   const rows = await Promise.allSettled(keys.map((key) => store.get(key)));
   const out: Record<string, unknown>[] = [];

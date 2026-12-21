@@ -9,7 +9,14 @@
  */
 import type { Env, UsageRecord } from "./types.ts";
 
-const ROW = "usage/row/";
+/**
+ * A row lives under the day it happened: `usage/d<yyyymmdd>/row/<id>.json`.
+ *
+ * One prefix for every row would make a read list the whole ledger; a day's
+ * prefix is small, and the reads walk back from today until they have enough.
+ */
+const DAY = 24 * 60 * 60 * 1000;
+const ROW_OF = (at: number): string => `usage/d${new Date(at).toISOString().slice(0, 10).replace(/-/g, "")}/row/`;
 
 export interface UsageSummary {
   requests: number;
@@ -38,7 +45,7 @@ export async function recordUsage(env: Env, record: UsageRecord): Promise<void> 
   try {
     // One document per request, named after its time: nothing to coordinate, so
     // two requests finishing at once cannot lose each other's row.
-    await env.store.put(`${ROW}${record.id}.json`, record);
+    await env.store.put(`${ROW_OF(record.at)}${record.id}.json`, record);
   } catch {
     // A ledger that cannot be written must not fail the request it describes.
   }
@@ -47,16 +54,24 @@ export async function recordUsage(env: Env, record: UsageRecord): Promise<void> 
 /** The newest rows, newest first. A row's id starts with its time, so the names sort by it. */
 export async function recentRows(env: Env, limit = 200): Promise<UsageRecord[]> {
   const since = await clearedAt(env);
-  const keys = (await env.store.list(ROW).catch(() => [] as string[])).sort().slice(-limit).reverse();
-  const rows = await Promise.allSettled(keys.map((key) => env.store.get(key)));
+  const wanted = Math.max(1, limit);
   const out: UsageRecord[] = [];
-  for (const result of rows) {
-    if (result.status !== "fulfilled") continue;
-    const row = result.value;
-    if (!row || typeof row !== "object") continue;
-    if ((row as { deleted?: boolean }).deleted) continue;
-    if (since > 0 && ((row as UsageRecord).at ?? 0) <= since) continue;
-    out.push(row as UsageRecord);
+  // Back from today, a day at a time: a read pays for the days it needs, not
+  // for the ledger's whole history.
+  for (let day = 0; day < 60 && out.length < wanted; day += 1) {
+    const at = env.now() - day * DAY;
+    const keys = (await env.store.list(ROW_OF(at)).catch(() => [] as string[])).sort().reverse();
+    if (keys.length === 0 && day > 30) break;
+    const rows = await Promise.allSettled(keys.map((key) => env.store.get(key)));
+    for (const result of rows) {
+      if (result.status !== "fulfilled") continue;
+      const row = result.value;
+      if (!row || typeof row !== "object") continue;
+      if ((row as { deleted?: boolean }).deleted) continue;
+      if (since > 0 && ((row as UsageRecord).at ?? 0) <= since) continue;
+      out.push(row as UsageRecord);
+      if (out.length >= wanted) break;
+    }
   }
   return out;
 }

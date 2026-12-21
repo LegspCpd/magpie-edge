@@ -291,7 +291,7 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
   const groupActionPath = /^\/api\/groups\/([a-z]+)$/.exec(path);
   if (req.method === "POST" && groupActionPath && groupActionPath[1] !== "template" && groupActionPath[1] !== "patterns") {
-    return groupAction(groupActionPath[1], req, env.store, catalog, isAdmin(env, caller));
+    return groupAction(groupActionPath[1], req, env.store, { ...catalog, recent: (limit) => recentRows(env, limit) }, isAdmin(env, caller));
   }
   if (req.method === "GET" && (path === "/api/groups/template" || path === "/api/groups/patterns")) {
     // The Routing page offers templates and saved matching patterns; this

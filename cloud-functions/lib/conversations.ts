@@ -124,7 +124,8 @@ export async function conversationsRoute(url: URL, recent: (limit: number) => Pr
   if (one) {
     const found = sessions.find((session) => session.id === one);
     if (!found) return json({ error: `no session ${one}`, calls: [] }, 404);
-    const rows = (await recent(2000)).filter((row) => row.session === one);
+    // The turns the session was built from: the same cap and the same order.
+    const rows = (await recent(2000)).filter((row) => row.session === one).sort((a, b) => a.at - b.at).slice(-SESSION_CAP);
     return json({ session: found, calls: rows.map(turnOf) });
   }
   return json({
