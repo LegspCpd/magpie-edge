@@ -253,8 +253,15 @@ export async function* readChatStream(events: AsyncIterable<{ data: string }>, m
       if (text) yield { type: "text", text };
       for (const rawCall of asArray(delta.tool_calls)) {
         const call = asObject(rawCall);
-        const index = num(call.index) ?? calls.size;
+        let index = num(call.index) ?? calls.size;
         const fn = asObject(call.function);
+        // A relay that gives every call index 0 and a different id is naming
+        // two calls, not one: the second takes an index of its own, or its
+        // arguments would be glued to the first (upstream #9637).
+        const named = str(call.id);
+        if (named && calls.has(index) && calls.get(index)!.id !== named) {
+          index = Math.max(...calls.keys()) + 1;
+        }
         const known = calls.get(index);
         const id = str(call.id) ?? known?.id ?? `call_${index}`;
         const name = str(fn.name) ?? known?.name ?? "";

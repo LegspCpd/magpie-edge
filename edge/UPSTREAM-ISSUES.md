@@ -7,7 +7,7 @@ rest are this port's to answer.
 
 - open upstream issues: 7429
 - of the newest 300, those inside a gateway's surface: 153
-- fixed here so far: 3
+- fixed here so far: 5
 
 | # | issue | this port |
 | --- | --- | --- |

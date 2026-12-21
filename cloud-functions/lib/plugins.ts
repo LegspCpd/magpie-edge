@@ -57,11 +57,14 @@ export const BUILTINS: readonly Plugin[] = [
         for (const message of ir.messages) {
           for (const part of message.parts) {
             switch (part.type) {
+              // An assistant's own words and thinking go back to the vendor as
+              // they came: a signed thinking block that was edited is refused
+              // (upstream #9566), and the model wrote no secret of the user's.
               case "text":
+                if (message.role === "assistant") break;
                 part.text = maskText(part.text, ctx.masks, ctx.allow, ctx.rules);
                 break;
               case "reasoning":
-                part.text = maskText(part.text, ctx.masks, ctx.allow, ctx.rules);
                 break;
               case "tool_result":
                 // A file a tool read is where a secret usually comes from: the

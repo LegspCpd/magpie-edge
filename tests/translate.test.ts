@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { buildAnthropicRequest, parseAnthropicResponse } from "../cloud-functions/lib/anthropic.js";
-import { buildChatResponse, parseChatRequest, parseChatResponse } from "../cloud-functions/lib/chat.js";
+import { buildChatResponse, parseChatRequest, parseChatResponse, readChatStream } from "../cloud-functions/lib/chat.js";
 import { buildGeminiRequest, buildGeminiResponse, parseGeminiResponse } from "../cloud-functions/lib/gemini.js";
 import { buildResponsesRequest, parseResponsesRequest } from "../cloud-functions/lib/responses.js";
 import { finishWord } from "../cloud-functions/lib/ir.js";
@@ -154,3 +154,27 @@ import { parseResponsesResponse } from "../cloud-functions/lib/responses.js";
 function parseResponsesResponseSafe(body: unknown) {
   return parseResponsesResponse(body);
 }
+
+describe("a stream that gives every tool call index 0", () => {
+  it("keeps two calls apart when their ids differ", async () => {
+    const frames = [
+      { id: "s", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_a", function: { name: "read", arguments: '{"p":' } }] } }] },
+      { id: "s", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_a", function: { arguments: '"a.ts"}' } }] } }] },
+      { id: "s", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_b", function: { name: "read", arguments: '{"p":"b.ts"}' } }] } }] },
+      { id: "s", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    ];
+    const events = (async function* () {
+      for (const frame of frames) yield { data: JSON.stringify(frame) };
+      yield { data: "[DONE]" };
+    })();
+    const started: string[] = [];
+    const args = new Map<number, string>();
+    for await (const event of readChatStream(events, "m")) {
+      if (event.type === "tool_start") started.push(event.id);
+      if (event.type === "tool_args") args.set(event.index, (args.get(event.index) ?? "") + event.delta);
+    }
+    expect(started).toEqual(["call_a", "call_b"]);
+    expect(args.get(0)).toBe('{"p":"a.ts"}');
+    expect(args.get(1)).toBe('{"p":"b.ts"}');
+  });
+});
