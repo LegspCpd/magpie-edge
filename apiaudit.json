@@ -767,7 +767,7 @@
   "method": "GET",
   "status": 200,
   "state": "ok",
-  "body": "{\"days\":[],\"total\":0,\"groups\":[]}"
+  "body": "{\"cost\":0,\"alone\":0,\"calls\":0,\"unpriced\":0,\"days\":[]}"
  },
  {
   "path": "/api/groups/saved/proof",
@@ -1726,7 +1726,7 @@
   "method": "GET",
   "status": 200,
   "state": "ok",
-  "body": "[{\"key\":\"plugin-page-usage-tree\",\"title\":\"Account usage\",\"titles\":{\"zh\":\"账号用量\"},\"url\":\"/plugin-hosting/@magpie-community"
+  "body": "[{\"key\":\"plugin-page-agent-office\",\"title\":\"Agent office\",\"titles\":{\"zh\":\"Agent 办公室\"},\"url\":\"/plugin-hosting/@magpie-com"
  },
  {
   "path": "/api/plugin-pages/arrange",
@@ -2076,7 +2076,7 @@
   "method": "GET",
   "status": 200,
   "state": "ok",
-  "body": "{\"gateway\":{\"running\":true,\"mine\":true,\"paused\":false,\"older\":false,\"version\":\"0.1.0-edge\",\"models\":6,\"url\":\"http://127."
+  "body": "{\"gateway\":{\"running\":true,\"mine\":true,\"paused\":false,\"older\":false,\"version\":\"0.1.0-edge\",\"models\":7,\"url\":\"http://127."
  },
  {
   "path": "/api/providers/arrange",
@@ -2339,6 +2339,13 @@
  },
  {
   "path": "/api/settings/agent-contexts",
+  "method": "GET",
+  "status": 200,
+  "state": "ok",
+  "body": "{\"theme\":\"system\",\"language\":\"\",\"colorblind\":false,\"reduceMotion\":false,\"currency\":\"usd\",\"lan\":false,\"localKey\":true,\"ac"
+ },
+ {
+  "path": "/api/settings/agent-redact",
   "method": "GET",
   "status": 200,
   "state": "ok",

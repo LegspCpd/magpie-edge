@@ -39,7 +39,11 @@ page.on("console", (message) => {
   findings.push({ where: page.url(), kind: "console", text: message.text().slice(0, 300) });
 });
 page.on("pageerror", (error) => findings.push({ where: page.url(), kind: "pageerror", text: String(error).slice(0, 300) }));
-page.on("requestfailed", (request) => findings.push({ where: page.url(), kind: "requestfailed", text: `${request.url()} ${request.failure()?.errorText ?? ""}` }));
+page.on("requestfailed", (request) => {
+  // ERR_ABORTED is the walk moving on before a frame finished: not a fault.
+  if ((request.failure()?.errorText ?? "").includes("ERR_ABORTED")) return;
+  findings.push({ where: page.url(), kind: "requestfailed", text: `${request.url()} ${request.failure()?.errorText ?? ""}` });
+});
 page.on("response", (response) => {
   const status = response.status();
   if (status < 400) return;
