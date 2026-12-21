@@ -213,3 +213,57 @@ describe("the marketplace's package info", () => {
     expect(body.npm["npm:left-pad"]).toBeUndefined();
   });
 });
+
+describe("a vendor plugin switched off", () => {
+  it("stops serving, and the list says it is off", async () => {
+    const store = new MemoryStore();
+    await importAccount(store, { vendor: "grok", key: "tok" }, Date.now());
+    const before = await handle({
+      request: new Request("https://gw.example/v1/models", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY },
+      store,
+    });
+    expect(((await before.json()) as Record<string, any>).data.some((model: { id: string }) => model.id.startsWith("grok/"))).toBe(true);
+
+    const off = await handle({
+      request: new Request("https://gw.example/api/plugins/off", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ spec: "grok", off: true }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(off.status).toBe(200);
+
+    const after = await handle({
+      request: new Request("https://gw.example/v1/models", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY },
+      store,
+    });
+    expect(((await after.json()) as Record<string, any>).data.some((model: { id: string }) => model.id.startsWith("grok/"))).toBe(false);
+
+    const listed = await handle({
+      request: new Request("https://gw.example/api/plugins", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    const vendor = ((await listed.json()) as Record<string, any>).plugins.find((plugin: { id: string }) => plugin.id === "grok");
+    expect(vendor.off).toBe(true);
+  });
+
+  it("cannot be switched without a store that keeps it", async () => {
+    const store = new MemoryStore();
+    (store as { persistent?: boolean }).persistent = false;
+    const res = await handle({
+      request: new Request("https://gw.example/api/plugins/off", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ spec: "grok", off: true }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store,
+    });
+    expect(res.status).toBe(503);
+  });
+});

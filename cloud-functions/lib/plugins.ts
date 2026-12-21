@@ -38,6 +38,8 @@ export interface PluginContext {
   masks: Map<string, string>;
   /** Words the operator lets through unmasked (`settings.redactAllow`). */
   allow?: string[];
+  /** Words the operator always masks (`settings.redactRules`). */
+  rules?: string[];
 }
 
 /**
@@ -56,27 +58,27 @@ export const BUILTINS: readonly Plugin[] = [
           for (const part of message.parts) {
             switch (part.type) {
               case "text":
-                part.text = maskText(part.text, ctx.masks, ctx.allow);
+                part.text = maskText(part.text, ctx.masks, ctx.allow, ctx.rules);
                 break;
               case "reasoning":
-                part.text = maskText(part.text, ctx.masks, ctx.allow);
+                part.text = maskText(part.text, ctx.masks, ctx.allow, ctx.rules);
                 break;
               case "tool_result":
                 // A file a tool read is where a secret usually comes from: the
                 // result carries it, not the user's own turn.
                 for (const inner of part.parts) {
-                  if (inner.type === "text") inner.text = maskText(inner.text, ctx.masks, ctx.allow);
+                  if (inner.type === "text") inner.text = maskText(inner.text, ctx.masks, ctx.allow, ctx.rules);
                 }
                 break;
               case "tool_call":
-                part.arguments = maskText(part.arguments, ctx.masks, ctx.allow);
+                part.arguments = maskText(part.arguments, ctx.masks, ctx.allow, ctx.rules);
                 break;
               case "image":
                 break;
             }
           }
         }
-        ir.system = ir.system.map((block) => maskText(block, ctx.masks, ctx.allow));
+        ir.system = ir.system.map((block) => maskText(block, ctx.masks, ctx.allow, ctx.rules));
         return ir;
       },
       afterReply(text, ctx) {
@@ -206,6 +208,12 @@ export function allowWords(settings: Settings): string[] {
   return Array.isArray(allow) ? allow.filter((word): word is string => typeof word === "string") : [];
 }
 
+/** The words the operator always masks (`settings.redactRules`). */
+export function ruleWords(settings: Settings): string[] {
+  const rules = settings["redactRules"];
+  return Array.isArray(rules) ? rules.filter((word): word is string => typeof word === "string") : [];
+}
+
 export function activeHooks(plugins: readonly Plugin[], settings: Settings): PluginHooks[] {
   return plugins.filter((plugin) => plugin.hooks && !plugin.unavailable && plugin.enabledBy(settings)).map((plugin) => plugin.hooks!);
 }
@@ -242,8 +250,26 @@ const SECRET_PATTERNS: readonly RegExp[] = [
  * of them, or sits inside one (`example.com` in an allowed `api.example.com`),
  * goes through as it is — the allow list is what the masking page sets.
  */
-export function maskText(text: string, masks: Map<string, string>, allow: readonly string[] = []): string {
+export function maskText(
+  text: string,
+  masks: Map<string, string>,
+  allow: readonly string[] = [],
+  rules: readonly string[] = [],
+): string {
   let out = text;
+  // The operator's own words first: a name, a host or a project that must
+  // never leave this machine, beyond what the patterns guess.
+  for (const word of rules) {
+    const trimmed = word.trim();
+    if (trimmed.length === 0) continue;
+    out = out.replace(new RegExp(escapeRegExp(trimmed), "gi"), (match) => {
+      if (allowed(match, allow)) return match;
+      for (const [placeholder, value] of masks) if (value === match) return placeholder;
+      const placeholder = `«magpie:${masks.size + 1}»`;
+      masks.set(placeholder, match);
+      return placeholder;
+    });
+  }
   for (const pattern of SECRET_PATTERNS) {
     out = out.replace(pattern, (match) => {
       if (allowed(match, allow)) return match;
@@ -254,6 +280,10 @@ export function maskText(text: string, masks: Map<string, string>, allow: readon
     });
   }
   return out;
+}
+
+function escapeRegExp(word: string): string {
+  return word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function allowed(match: string, allow: readonly string[]): boolean {

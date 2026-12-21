@@ -7,7 +7,7 @@
  * here from the same patterns, so a preview shows what a request would carry.
  */
 import { json, readJson } from "./http.js";
-import { allowWords, maskText } from "./plugins.js";
+import { allowWords, maskText, ruleWords } from "./plugins.js";
 import { loadSettings } from "./ui.js";
 import { saveSettings } from "./settings.js";
 import type { Env } from "./types.js";
@@ -38,12 +38,44 @@ export async function maskingRoute(action: string, req: Request, env: Env, isAdm
       return json({ allow: next, imported: words.length });
     }
 
+    case "rules": {
+      const rules = ruleWords(settings);
+      if (req.method === "GET") return json({ rules });
+      if (!isAdmin) return json({ error: "only an admin token may change the rules" }, 403);
+      const body = await readJson(req);
+      if (!body.ok) return json({ error: body.message }, body.status);
+      const input = body.value as { rules?: unknown; remove?: unknown };
+      if (input.rules === undefined && input.remove === undefined) return json({ error: "send { rules: [words] }" }, 400);
+      let next = [...rules];
+      if (input.rules !== undefined) next = [...new Set(wordsOf(input.rules))];
+      if (Array.isArray(input.remove)) {
+        const drop = new Set(wordsOf(input.remove));
+        next = next.filter((word) => !drop.has(word));
+      }
+      next.sort();
+      await saveSettings(env.store, { ...settings, redactRules: next });
+      return json({ rules: next });
+    }
+
+    case "route": {
+      // The providers whose requests go out unmasked: a local model, say.
+      const routes = Array.isArray(settings["redactRoutes"]) ? (settings["redactRoutes"] as string[]) : [];
+      if (req.method === "GET") return json({ routes });
+      if (!isAdmin) return json({ error: "only an admin token may change the routes" }, 403);
+      const body = await readJson(req);
+      if (!body.ok) return json({ error: body.message }, body.status);
+      const input = body.value as { routes?: unknown };
+      const next = [...new Set(wordsOf(input.routes))].sort();
+      await saveSettings(env.store, { ...settings, redactRoutes: next });
+      return json({ routes: next });
+    }
+
     case "preview": {
       const body = await readJson(req);
       if (!body.ok) return json({ error: body.message }, body.status);
       const text = String((body.value as Record<string, unknown>).text ?? "");
       const masks = new Map<string, string>();
-      const masked = maskText(text, masks, allowWords(settings));
+      const masked = maskText(text, masks, allowWords(settings), ruleWords(settings));
       return json({
         text: masked,
         // The values are never returned: a preview shows where a mask lands,

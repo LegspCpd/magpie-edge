@@ -55,11 +55,16 @@ export async function loadCatalog(env: Env): Promise<Catalog> {
   // is a provider of its own: above the environment, below the store, so a
   // provider the user saved from the UI keeps winning over its account.
   const accounts = await listAccounts(env.store);
+  // A vendor plugin the operator switched off stops serving, even though its
+  // imported sign-in is still there.
+  const settingsDoc = (await env.store.get("settings.json").catch(() => undefined)) as Record<string, unknown> | undefined;
+  const off = (settingsDoc?.["pluginsOff"] ?? {}) as Record<string, boolean>;
+  const live = accounts.filter((account) => off[account.vendor] !== true);
   const removed = await env.store.get("providers.deleted.json").catch(() => undefined);
   const gone = new Set(Array.isArray(removed) ? removed.filter((id): id is string => typeof id === "string") : []);
   const fromStore = providersFromStore(doc(storedProviders));
   const merged = mergeProviders(
-    mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersOfAccounts(accounts)),
+    mergeProviders(providersFromEnv(env.vars["MAGPIE_PROVIDERS"]), providersOfAccounts(live)),
     fromStore,
   ).filter((provider) => !gone.has(provider.id));
   // The page's order is a list of ids, not a copy of the providers: a copy

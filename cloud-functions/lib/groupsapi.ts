@@ -104,23 +104,25 @@ export async function groupAction(action: string, req: Request, store: Store, po
         stays: staysOf(input.stays ?? existing?.stays),
         pick: existing?.pick,
       };
+      // A group made under an id the operator deleted before is a new group:
+      // the tombstone is cleared first, and a list that cannot be read refuses
+      // the save rather than letting the group vanish on the next load.
+      if (!(await rememberDeleted(store, id, true))) {
+        return json({ error: "the list of removed groups could not be read, so nothing was saved: try again" }, 503);
+      }
       const next = [...groups.filter((group) => group.id !== id), saved];
       await store.put("groups.json", next);
-      // A group made under an id the operator deleted before is a new group:
-      // the tombstone would otherwise drop it on the next load.
-      await rememberDeleted(store, id, true);
       return json(groupsJSON({ groups: next, providers: pool.providers }));
     }
     case "delete": {
       const next = groups.filter((group) => group.id !== id);
       const known = pool.groups.some((group) => group.id === id);
       if (!known) return json({ error: `no group ${id}` }, 404);
-      await store.put("groups.json", next);
-      // A group MAGPIE_GROUPS names comes back on the next load unless the
-      // store remembers that it was removed.
+      // Recorded before the group is removed, so a refusal changes nothing.
       if (!(await rememberDeleted(store, id))) {
         return json({ error: "the list of removed groups could not be read, so nothing was deleted: try again" }, 503);
       }
+      await store.put("groups.json", next);
       return json(groupsJSON({ groups: pool.groups.filter((group) => group.id !== id), providers: pool.providers }));
     }
     case "pick": {

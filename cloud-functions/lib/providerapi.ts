@@ -109,8 +109,12 @@ async function save(env: Env, caller: Caller, pool: ProviderPool, input: Record<
   const stored = pool.storedProviders ?? [];
   const others = stored.filter((provider) => provider.id !== id);
   const saved = [...others, next];
+  // The tombstone is cleared before the write is answered: a re-saved id must
+  // not disappear on the next load because the clear did not finish.
+  if (!(await forget(env, id, true))) {
+    return json({ error: "the list of removed providers could not be read, so nothing was saved: try again" }, 503);
+  }
   await env.store.put("providers.json", saved);
-  void forget(env, id, true);
   // The page assigns the answer to its list and draws it, so a write answers
   // with the list itself (`providers.providers` in app.js).
   return json({ providers: saved.map((provider) => providerCard(provider, isAdmin)) });
@@ -120,13 +124,14 @@ async function remove(env: Env, pool: ProviderPool, id: string, isAdmin: boolean
   if (!isAdmin) return json({ error: "only an admin token may delete providers" }, 403);
   if (!id) return json({ error: "no provider named" }, 400);
   const stored = pool.storedProviders ?? [];
-  const next = stored.filter((provider) => provider.id !== id);
-  await env.store.put("providers.json", next);
-  // An environment or account provider comes back on the next load unless the
-  // store remembers that it was removed.
+  // The tombstone is written before the provider is: a refusal then leaves
+  // everything as it was, instead of answering "nothing was deleted" after it
+  // had been.
   if (!(await forget(env, id, false))) {
     return json({ error: "the list of removed providers could not be read, so nothing was deleted: try again" }, 503);
   }
+  const next = stored.filter((provider) => provider.id !== id);
+  await env.store.put("providers.json", next);
   return json({ providers: pool.providers.filter((provider) => provider.id !== id).map((provider) => providerCard(provider, isAdmin)) });
 }
 

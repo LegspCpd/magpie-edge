@@ -23,7 +23,7 @@ import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, Protocol }
 import { keyAllows } from "./keys.js";
 import { loadSettings } from "./ui.js";
 import { refreshAccounts } from "./vendors/accounts.js";
-import { BUILTINS, activeHooks, allowWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
+import { BUILTINS, activeHooks, allowWords, ruleWords, runAfterReply, runBeforeRequest, type PluginContext, type PluginHooks } from "./plugins.js";
 
 /** Everything a request needs from the deployment, loaded once per request. */
 export interface Catalog {
@@ -69,12 +69,13 @@ export async function handleCompletion(
 
   // A plugin that rewrites the request runs once, before any candidate sees
   // it, and its placeholders are put back in whatever answer comes out.
-  const pluginContext: PluginContext = { masks: new Map(), allow: [] };
+  const pluginContext: PluginContext = { masks: new Map(), allow: [], rules: [] };
   let replyHooks: PluginHooks[] = [];
   try {
     const settings = await loadSettings(env);
     replyHooks = activeHooks(BUILTINS, settings);
     pluginContext.allow = allowWords(settings);
+    pluginContext.rules = ruleWords(settings);
     if (replyHooks.length > 0) ir = runBeforeRequest(replyHooks, ir, pluginContext);
   } catch {
     // A settings file that cannot be read means the defaults, never "run the

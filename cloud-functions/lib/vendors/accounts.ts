@@ -222,7 +222,7 @@ export function maskedAccount(account: Account): Record<string, unknown> {
 }
 
 /** What `/api/plugins` says about each vendor plugin. */
-export function vendorPlugins(): Record<string, unknown>[] {
+export function vendorPlugins(off: Record<string, boolean> = {}): Record<string, unknown>[] {
   return servableVendors().map((vendor) => ({
     id: vendor.id,
     name: vendor.name,
@@ -232,6 +232,7 @@ export function vendorPlugins(): Record<string, unknown>[] {
     api: vendor.api,
     models: vendor.models,
     import: { kind: vendor.importKind, from: vendor.importFrom },
+    off: off[vendor.id] === true,
     unavailable: vendor.unavailable,
   }));
 }

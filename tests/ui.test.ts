@@ -626,3 +626,74 @@ describe("where a refused provider came from", () => {
     expect(((await fromAccount.json()) as Record<string, any>).error).toContain("imported account");
   });
 });
+
+describe("a provider removed and made again", () => {
+  it("is served under its id once it is saved again", async () => {
+    const store = new MemoryStore();
+    const env = { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN, MAGPIE_PROVIDERS: "deepseek=sk-env" };
+    const doIt = (path: string, body: unknown) =>
+      handle({
+        request: new Request(`https://gw.example${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+          body: JSON.stringify(body),
+        }),
+        env,
+        store,
+      });
+
+    await doIt("/api/provider/delete", { action: "delete", id: "deepseek" });
+    expect((await doIt("/api/provider/save", { id: "deepseek", name: "DeepSeek again" })).status).toBe(200);
+
+    const listed = await handle({
+      request: new Request("https://gw.example/api/providers", { headers: { authorization: `Bearer ${KEY}` } }),
+      env,
+      store,
+    });
+    const ids = ((await listed.json()) as Record<string, any>).providers.map((provider: { id: string }) => provider.id);
+    expect(ids).toContain("deepseek");
+  });
+});
+
+describe("the operator's own masking rules", () => {
+  it("mask a word the patterns would not know", async () => {
+    const store = new MemoryStore();
+    const env = { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN };
+    const wrote = await handle({
+      request: new Request("https://gw.example/api/masking/rules", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ rules: ["Project-X"] }),
+      }),
+      env,
+      store,
+    });
+    expect(((await wrote.json()) as Record<string, any>).rules).toEqual(["Project-X"]);
+
+    const res = await handle({
+      request: new Request("https://gw.example/api/masking/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ text: "the Project-X budget" }),
+      }),
+      env,
+      store,
+    });
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.text).not.toContain("Project-X");
+    expect(body.text).toContain("magpie:");
+  });
+
+  it("refuses a body with no rules", async () => {
+    const res = await handle({
+      request: new Request("https://gw.example/api/masking/rules", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ words: ["x"] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: ADMIN },
+      store: new MemoryStore(),
+    });
+    expect(res.status).toBe(400);
+  });
+});
