@@ -1043,3 +1043,32 @@ describe("a vendor that names each model's owner", () => {
     expect(m1?.owned_by).toBe("acme");
   });
 });
+
+describe("a custom provider with its own Anthropic base", () => {
+  it("keeps that base and serves it at once", async () => {
+    const store = new MemoryStore();
+    const saved = await post(
+      "/api/providers",
+      { id: "mine", name: "Mine", api: "anthropic", base: { anthropic: "https://mine.example/v1" }, key: "k", models: [{ id: "m1" }, { id: "drawer", name: "Drawer" }] },
+      { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY },
+      store,
+    );
+    expect(saved.status).toBe(200);
+    // It is served the moment it is saved, without a reload (upstream #10668),
+    // and its Anthropic base is the one it was given (#7157).
+    const models = await handle({
+      request: new Request("https://gw.example/v1/models", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY },
+      store,
+    });
+    const body = (await models.json()) as { data: { id: string }[] };
+    expect(body.data.map((model) => model.id)).toEqual(expect.arrayContaining(["mine/m1", "mine/drawer"]));
+    const providers = await handle({
+      request: new Request("https://gw.example/api/providers", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_ADMIN_TOKEN: KEY },
+      store,
+    });
+    const cards = (await providers.json()) as { providers: { id: string; anthropic: string }[] };
+    expect(cards.providers.find((provider) => provider.id === "mine")?.anthropic).toBe("https://mine.example/v1");
+  });
+});

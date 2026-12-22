@@ -23,7 +23,7 @@ import { sessionOf } from "./conversations.js";
 import type { Attempt, Env, FailureKind, GatewayKey, Group, Provider, ProviderKey, Protocol } from "./types.js";
 import { keyAllows, keyID } from "./keys.js";
 import { budgetVerdict } from "./budget.js";
-import { loadPin, pinFirst, pinFor, pinsKept, savePin } from "./affinity.js";
+import { dropPin, loadPin, pinFirst, pinFor, pinsKept, savePin } from "./affinity.js";
 import { loadSettings } from "./ui.js";
 import { exportSpan, exporterOf } from "./otlp.js";
 import { refreshAccounts } from "./vendors/accounts.js";
@@ -281,6 +281,9 @@ export async function handleCompletion(
         return errorResponse(from, outcome.status, outcome.message, "invalid_request_error");
       }
 
+      // A credential the vendor refused ends the pin: a session that stays on
+      // it fails every turn the same way (upstream #10539).
+      if (outcome.kind === "auth" || outcome.kind === "forbidden") await dropPin(env, session);
       const rest = restUntil(outcome.kind, { retryAfterHeader: outcome.retryAfter, now: env.now(), attempt: attemptNo });
       if (rest.until > env.now()) await markRest(env.store, target, outcome.kind, rest.why, rest.until, env.now(), key);
       if (!canFailOver(outcome.kind)) break;

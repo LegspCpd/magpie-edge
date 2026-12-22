@@ -59,6 +59,16 @@ export async function savePin(env: Env, session: string, target: Target, until: 
   }
 }
 
+/**
+ * Forget a session's pin: the provider it was on refused the credential, so a
+ * turn that keeps going back to it fails the same way (upstream #10539). The
+ * next turn picks a candidate afresh.
+ */
+export async function dropPin(env: Env, session: string): Promise<void> {
+  if (!session) return;
+  await env.store.put(`${PREFIX}${encodeURIComponent(session)}.json`, { ref: "", until: 0 } satisfies Pin).catch(() => undefined);
+}
+
 /** The targets with the pinned one first, when it is still one of them. */
 export function pinFirst(targets: Target[], pin: Pin | undefined): Target[] {
   if (!pin) return targets;
