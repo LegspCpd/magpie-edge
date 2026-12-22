@@ -518,3 +518,31 @@ describe("a vendor that refuses a parameter", () => {
     expect("temperature" in bodies[1]!).toBe(false);
   });
 });
+
+describe("a model with its own reasoning ladder", () => {
+  it("is asked for the nearest level it knows", async () => {
+    const store = new MemoryStore();
+    await store.put("providers.json", [
+      { id: "ladder", name: "Ladder", base: { chat: "https://ladder.example/v1" }, api: "chat", key: "k", models: [{ id: "m1", efforts: ["low", "high"] }], enabled: true },
+    ]);
+    let asked: Record<string, unknown> = {};
+    await handle({
+      now: () => Date.UTC(2026, 11, 21, 12),
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "ladder/m1", reasoning_effort: "xhigh", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a" },
+      store,
+      upstream: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        asked = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(asked["reasoning_effort"]).toBe("high");
+  });
+});

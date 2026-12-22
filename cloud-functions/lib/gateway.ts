@@ -351,10 +351,32 @@ async function attemptOnce(
   const spec = target.provider.models.find((model) => model.id === target.model);
   const caps = [spec?.maxOutput, spec?.contextWindow].filter((value): value is number => typeof value === "number" && value > 0);
   const cap = caps.length > 0 ? Math.min(...caps) : undefined;
+  // A model that says which reasoning levels it takes gets one of them: a
+  // level from another vendor's ladder is mapped to the nearest it knows
+  // rather than refused (upstream #6845).
+  const efforts = spec?.efforts ?? [];
+  const askedEffort = ir.reasoningEffort;
+  let effortMapped = false;
+  if (askedEffort && efforts.length > 0 && !efforts.includes(askedEffort)) {
+    const ladder = ["minimal", "low", "medium", "high", "xhigh", "max"];
+    const want = ladder.indexOf(askedEffort);
+    let best = efforts[0]!;
+    let gap = Number.POSITIVE_INFINITY;
+    for (const known of efforts) {
+      const at = ladder.indexOf(known);
+      const distance = want < 0 || at < 0 ? efforts.indexOf(known) : Math.abs(at - want);
+      if (distance < gap) {
+        gap = distance;
+        best = known;
+      }
+    }
+    ir = { ...ir, reasoningEffort: best };
+    effortMapped = true;
+  }
   const clamped = Boolean(cap && cap > 0 && (ir.maxTokens ?? 0) > cap);
   const withinCap: IrRequest = clamped ? { ...ir, maxTokens: cap } : ir;
   const withTier: IrRequest = tier ? { ...withinCap, raw: { ...(withinCap.raw ?? {}), service_tier: tier } } : withinCap;
-  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten || tier !== "" || clamped;
+  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten || tier !== "" || clamped || effortMapped;
   let payload = mustTranslate || streamOnly
     ? new TextEncoder().encode(
         JSON.stringify({ ...((build(from, to, withTier, target.model) as unknown) as Record<string, unknown>), stream: askingStream }),

@@ -83,7 +83,7 @@ rest are this port's to answer.
 | 6943 | OMP: explicitly set auth: apiKey when generating keyed gateway configurations | not answered — it is a vendor's own adapter this port does not carry |
 | 6917 | Codex 登录方式切换无效：关闭订阅账号读取后，选择 ChatGPT 仍保留 magpie provider | not answered — it is a vendor's own adapter this port does not carry |
 | 6895 | [Codex + DeepSeek] 带 unified_exec 的请求被 DeepSeek 400 拒绝：Unsupported custom tool: 'exec' | not answered — it is a vendor's own adapter this port does not carry |
-| 6845 | Reasoning levels come from models.dev, but custom providers cannot override them (none is unreachabl | not answered yet — open in this port's surface |
+| 6845 | Reasoning levels come from models.dev, but custom providers cannot override them (none is unreachabl | **fixed** — a model's own reasoning ladder is honoured, the nearest level asked for |
 | 6834 | [Bug] Codex subagent tool calls fail with GPT-6.1 Sol as the main agent, but work with DeepSeek | not answered — it is a vendor's own adapter this port does not carry |
 | 6811 | 多设备同步配置，在一个设备上勾选的 Google Gemini 供应商的模型，在另一个设备上会变成全选 | not answered — it is a vendor's own adapter this port does not carry |
 | 6804 | [Bug] Claude subscription bridge drops the enabled advisor tool | not answered — it is a vendor's own adapter this port does not carry |
