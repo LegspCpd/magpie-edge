@@ -24,6 +24,7 @@ import { gatewayCallRoute, pluginsNpmRoute } from "./pagesapi.js";
 import { idOf, pluginProviderListRoute, pluginProviderRoute } from "./pluginproviders.js";
 import { conversationOf, turnOf } from "./conversations.js";
 import { savedRoute } from "./savings.js";
+import { extraRoute, targetFor } from "./extra.js";
 import type { UsageRecord } from "./types.js";
 import { markResponse } from "./icons.js";
 import { presetByID } from "./presets.js";
@@ -309,6 +310,20 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
   }
 
   if (!auth.ok) return errorResponse(protocolOfPath(path), auth.status ?? 401, auth.message ?? "unauthorized", "authentication_error");
+
+  // The endpoints beside chat: a vector, an audio stream, a transcript. The
+  // vendor's own answer is handed back as it came.
+  const extra = /^\/v1\/(embeddings|audio\/speech|audio\/transcriptions)$/.exec(path);
+  if (req.method === "POST" && extra) {
+    const endpoint = (extra[1] === "embeddings" ? "embeddings" : extra[1] === "audio/speech" ? "speech" : "transcriptions") as "embeddings" | "speech" | "transcriptions";
+    const body = await readJson(req, 32 * 1024 * 1024);
+    if (!body.ok) return json({ error: body.message }, body.status);
+    const ref = String((body.value as Record<string, unknown>)["model"] ?? "");
+    const target = targetFor(ref, catalog.providers);
+    if (!target) return json({ error: `no provider serves ${ref}` }, 404);
+    const forwarded = new Request(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(body.value) });
+    return extraRoute({ req: forwarded, env, target, endpoint });
+  }
   // A signed-in browser is the operator: the same rights the admin token has.
   const caller: Caller = session ? { ...auth.caller!, admin: true } : auth.caller!;
   const admin = isAdmin(env, caller);
