@@ -126,9 +126,18 @@ export function buildChatRequest(ir: IrRequest, model: string): Json {
     const calls = message.parts.filter((p): p is IrToolCall => p.type === "tool_call");
     const results = message.parts.filter((p): p is Extract<IrPart, { type: "tool_result" }> => p.type === "tool_result");
 
+    const shown: Json[] = [];
     for (const result of results) {
-      const body = result.parts.map((p) => (p.type === "text" ? p.text : p.type === "image" ? "[image]" : "")).join("\n");
+      const body = result.parts.map((p) => (p.type === "text" ? p.text : "")).filter((text) => text.length > 0).join("\n");
       messages.push({ role: "tool", tool_call_id: result.toolCallId, content: body });
+      for (const part of result.parts) {
+        if (part.type !== "image") continue;
+        const url = part.data ? `data:${part.mediaType};base64,${part.data}` : part.url;
+        if (url) shown.push({ type: "image_url", image_url: { url } });
+      }
+    }
+    if (shown.length > 0) {
+      messages.push({ role: "user", content: [{ type: "text", text: "The tool returned an image:" }, ...shown] });
     }
 
     if (text.length === 0 && images.length === 0 && calls.length === 0) continue;

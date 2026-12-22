@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { buildAnthropicRequest, parseAnthropicResponse } from "../cloud-functions/lib/anthropic.js";
-import { buildChatResponse, parseChatRequest, parseChatResponse, readChatStream } from "../cloud-functions/lib/chat.js";
+import { buildChatRequest, buildChatResponse, parseChatRequest, parseChatResponse, readChatStream } from "../cloud-functions/lib/chat.js";
 import { buildGeminiRequest, buildGeminiResponse, parseGeminiResponse } from "../cloud-functions/lib/gemini.js";
 import { buildResponsesRequest, parseResponsesRequest } from "../cloud-functions/lib/responses.js";
 import { finishWord } from "../cloud-functions/lib/ir.js";
@@ -183,5 +183,39 @@ describe("a reply asked for fewer tokens than the API allows", () => {
   it("asks for the least it takes", () => {
     const body = buildResponsesRequest({ model: "m", messages: [], system: [], tools: [], stop: [], stream: false, maxTokens: 1 } as never, "m") as Record<string, unknown>;
     expect(body["max_output_tokens"]).toBe(16);
+  });
+});
+
+describe("a tool that hands back a picture", () => {
+  it("sends it in a user message rather than flattening it to text", () => {
+    const ir = {
+      model: "m",
+      system: [],
+      messages: [
+        { role: "assistant", parts: [{ type: "tool_call", id: "t1", name: "shot", arguments: "{}" }] },
+        {
+          role: "user",
+          parts: [
+            {
+              type: "tool_result",
+              toolCallId: "t1",
+              parts: [
+                { type: "text", text: "here it is" },
+                { type: "image", mediaType: "image/png", data: "AAAA" },
+              ],
+            },
+          ],
+        },
+      ],
+      tools: [],
+      stop: [],
+      stream: false,
+    } as never;
+    const body = buildChatRequest(ir, "m") as { messages: Record<string, unknown>[] };
+    const tool = body.messages.find((message) => message["role"] === "tool");
+    expect(tool?.["content"]).toBe("here it is");
+    const after = body.messages.at(-1)!;
+    expect(after["role"]).toBe("user");
+    expect(JSON.stringify(after)).toContain("data:image/png;base64,AAAA");
   });
 });
