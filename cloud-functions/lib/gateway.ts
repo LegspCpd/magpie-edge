@@ -342,7 +342,12 @@ async function attemptOnce(
   // `middleware-service-tier`: the field this vendor's request carries.
   // A model that publishes the most a reply may ask for is not asked for
   // more: a client's own cap (upstream #8558) would come back a 400.
-  const cap = target.provider.models.find((model) => model.id === target.model)?.maxOutput;
+  // A group may hold models of different sizes: the cap is this member's, so a
+  // reply asked for more than this one takes is cut to what it takes rather
+  // than refused (upstream #6312).
+  const spec = target.provider.models.find((model) => model.id === target.model);
+  const caps = [spec?.maxOutput, spec?.contextWindow].filter((value): value is number => typeof value === "number" && value > 0);
+  const cap = caps.length > 0 ? Math.min(...caps) : undefined;
   const clamped = Boolean(cap && cap > 0 && (ir.maxTokens ?? 0) > cap);
   const withinCap: IrRequest = clamped ? { ...ir, maxTokens: cap } : ir;
   const withTier: IrRequest = tier ? { ...withinCap, raw: { ...(withinCap.raw ?? {}), service_tier: tier } } : withinCap;
