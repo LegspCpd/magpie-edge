@@ -658,7 +658,7 @@ function authHeaders(provider: Provider, protocol: string): Headers {
   return headers;
 }
 
-async function modelsOf(res: Response, protocol: string): Promise<{ id: string; name?: string }[]> {
+async function modelsOf(res: Response, protocol: string): Promise<{ id: string; name?: string; ownedBy?: string }[]> {
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   const list = Array.isArray(body.data)
     ? (body.data as Record<string, unknown>[])
@@ -666,12 +666,13 @@ async function modelsOf(res: Response, protocol: string): Promise<{ id: string; 
       ? (body.models as Record<string, unknown>[])
       : [];
   void protocol;
-  const out: { id: string; name?: string }[] = [];
+  const out: { id: string; name?: string; ownedBy?: string }[] = [];
   for (const entry of list) {
     const id = typeof entry.id === "string" ? entry.id : typeof entry.name === "string" ? entry.name.replace(/^models\//, "") : "";
     if (!id) continue;
     const name = typeof entry.display_name === "string" ? entry.display_name : typeof entry.displayName === "string" ? entry.displayName : undefined;
-    out.push(name ? { id, name } : { id });
+    const ownedBy = typeof entry.owned_by === "string" ? entry.owned_by : undefined;
+    out.push({ id, ...(name ? { name } : {}), ...(ownedBy ? { ownedBy } : {}) });
   }
   return out;
 }

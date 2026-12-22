@@ -1026,3 +1026,20 @@ describe("a Balance URL the caller chose", () => {
     expect(seenAuth).toBeNull();
   });
 });
+
+describe("a vendor that names each model's owner", () => {
+  it("hands that owner back on /v1/models", async () => {
+    const store = new MemoryStore();
+    await store.put("providers.json", [
+      { id: "relay", name: "Relay", base: { chat: "https://relay.example/v1" }, api: "chat", key: "k", models: [{ id: "m1", ownedBy: "acme" }], enabled: true },
+    ]);
+    const response = await handle({
+      request: new Request("https://gw.example/v1/models", { headers: { authorization: `Bearer ${KEY}` } }),
+      env: { MAGPIE_KEYS: KEY },
+      store,
+    });
+    const body = (await response.json()) as { data: { id: string; owned_by: string }[] };
+    const m1 = body.data.find((model) => model.id === "relay/m1");
+    expect(m1?.owned_by).toBe("acme");
+  });
+});

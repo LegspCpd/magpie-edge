@@ -887,7 +887,15 @@ function modelList(providers: Provider[], groups: Group[], url: URL): unknown {
   for (const provider of providers) {
     if (!provider.enabled) continue;
     for (const model of provider.models) {
-      data.push({ id: `${provider.id}/${model.id}`, object: "model", created, owned_by: provider.id, name: model.name ?? model.id });
+      data.push({
+        id: `${provider.id}/${model.id}`,
+        object: "model",
+        created,
+        // The vendor's own owner when its list named one: a client that calls
+        // `owned_by/id` finds it here (upstream #10180).
+        owned_by: model.ownedBy ?? provider.id,
+        name: model.name ?? model.id,
+      });
     }
   }
   // A group whose members are all switched off serves nothing, so it is not

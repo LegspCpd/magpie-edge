@@ -34,6 +34,11 @@ export interface ModelSpec {
   contextWindow?: number;
   /** The most tokens a reply may ask for, when the vendor publishes it. */
   maxOutput?: number;
+  /**
+   * The vendor's own `owned_by` for it, when its list named one: a client that
+   * addresses models as `owned_by/id` reads this back (upstream #10180).
+   */
+  ownedBy?: string;
 }
 
 /** A configured vendor the gateway can reach. */
