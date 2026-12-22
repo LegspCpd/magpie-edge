@@ -26,3 +26,5 @@
 .devstore/
 
 .devstore-e2e/
+
+apiaudit.json
