@@ -340,8 +340,13 @@ async function attemptOnce(
   // the client's protocol differs from the vendor's, or a plugin (masking,
   // say) changed the request — sending the client's own bytes would undo it.
   // `middleware-service-tier`: the field this vendor's request carries.
-  const withTier: IrRequest = tier ? { ...ir, raw: { ...(ir.raw ?? {}), service_tier: tier } } : ir;
-  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten || tier !== "";
+  // A model that publishes the most a reply may ask for is not asked for
+  // more: a client's own cap (upstream #8558) would come back a 400.
+  const cap = target.provider.models.find((model) => model.id === target.model)?.maxOutput;
+  const clamped = Boolean(cap && cap > 0 && (ir.maxTokens ?? 0) > cap);
+  const withinCap: IrRequest = clamped ? { ...ir, maxTokens: cap } : ir;
+  const withTier: IrRequest = tier ? { ...withinCap, raw: { ...(withinCap.raw ?? {}), service_tier: tier } } : withinCap;
+  const mustTranslate = from !== to || pluginContext.masks.size > 0 || replyHooks.length > 0 || rewritten || tier !== "" || clamped;
   let payload = mustTranslate || streamOnly
     ? new TextEncoder().encode(
         JSON.stringify({ ...((build(from, to, withTier, target.model) as unknown) as Record<string, unknown>), stream: askingStream }),

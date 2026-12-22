@@ -32,6 +32,8 @@ export interface ModelSpec {
   /** The operator's own rate, USD per million tokens, over the built-in table. */
   price?: { input: number; output: number; cacheRead?: number };
   contextWindow?: number;
+  /** The most tokens a reply may ask for, when the vendor publishes it. */
+  maxOutput?: number;
 }
 
 /** A configured vendor the gateway can reach. */

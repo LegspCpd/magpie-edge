@@ -268,6 +268,7 @@ function random(): string {
 
 export async function* readResponsesStream(events: AsyncIterable<{ event?: string; data: string }>, model: string): AsyncGenerator<IrStreamEvent> {
   const calls = new Map<number, { id: string; name: string }>();
+  let terminal = false;
   for await (const event of events) {
     if (!event.data || event.data === "[DONE]") continue;
     let payload: Json;
@@ -326,10 +327,12 @@ export async function* readResponsesStream(events: AsyncIterable<{ event?: strin
         // A response that carried function calls is a tool turn whatever the
         // status says: a client dispatches on this, not on `completed`.
         const finish = type === "response.incomplete" ? "length" : calls.size > 0 ? "tool_calls" : "stop";
+        terminal = true;
         yield { type: "finish", finish, raw: str(response.status) };
         break;
       }
       case "response.failed": {
+        terminal = true;
         yield { type: "error", message: str(asObject(asObject(payload.response).error).message) ?? "response failed" };
         break;
       }
@@ -337,6 +340,10 @@ export async function* readResponsesStream(events: AsyncIterable<{ event?: strin
         break;
     }
   }
+  // A stream that ends without a terminal event is a broken turn, not a
+  // finished one: the client is told, so it retries instead of keeping half an
+  // answer (upstream #9368).
+  if (!terminal) yield { type: "error", message: "the response stream ended without a terminal event" };
 }
 
 interface StreamItem {

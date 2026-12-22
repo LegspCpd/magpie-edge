@@ -11,7 +11,7 @@ rest are this port's to answer.
 
 - open upstream issues: 7429
 - of the newest 300, those inside a gateway's surface: 153
-- fixed here so far: 7 (11019, 11020, 11023, 11028, 9566, 9637, 10417)
+- fixed here so far: 10 (11019, 11020, 11023, 11028, 8558, 9368, 9566, 9637, 10417, and the params retry)
 
 | # | issue | this port |
 | --- | --- | --- |

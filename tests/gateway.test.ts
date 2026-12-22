@@ -7,6 +7,7 @@ import { handle } from "../cloud-functions/lib/app.js";
 import { MemoryStore } from "../cloud-functions/lib/store.js";
 import { withThinkingBudget } from "../cloud-functions/lib/anthropic.js";
 import { classify } from "../cloud-functions/lib/routing.js";
+import { readResponsesStream } from "../cloud-functions/lib/responses.js";
 
 const KEY = "magpie-test";
 
@@ -443,5 +444,43 @@ describe("testing a relay that only streams", () => {
     expect(body.ok).toBe(true);
     expect(asked).toContain("/chat/completions");
     expect(asked).toContain('"stream":true');
+  });
+});
+
+describe("a vendor's own limits", () => {
+  it("is not asked for more tokens than the model allows", async () => {
+    const store = new MemoryStore();
+    await store.put("providers.json", [
+      { id: "capped", name: "Capped", base: { chat: "https://capped.example/v1" }, api: "chat", key: "k", models: [{ id: "m1", maxOutput: 8192 }], enabled: true },
+    ]);
+    let asked: Record<string, unknown> = {};
+    await handle({
+      now: () => Date.UTC(2026, 11, 21, 12),
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "capped/m1", max_tokens: 400000, messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a" },
+      store,
+      upstream: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        asked = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as Record<string, unknown>;
+        return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(asked["max_tokens"]).toBe(8192);
+  });
+
+  it("calls a stream with no terminal event a broken turn", async () => {
+    const events = (async function* () {
+      yield { data: JSON.stringify({ type: "response.created", response: { id: "r" } }) };
+      yield { data: "[DONE]" };
+    })();
+    const seen: string[] = [];
+    for await (const event of readResponsesStream(events, "m")) seen.push(event.type);
+    expect(seen).toContain("error");
   });
 });
