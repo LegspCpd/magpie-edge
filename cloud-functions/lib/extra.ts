@@ -17,13 +17,17 @@ const PATH_OF: Record<string, string> = {
   embeddings: "/embeddings",
   speech: "/audio/speech",
   transcriptions: "/audio/transcriptions",
+  images: "/images/generations",
+  rerank: "/rerank",
 };
+
+export type ExtraEndpoint = "embeddings" | "speech" | "transcriptions" | "images" | "rerank";
 
 export interface ExtraRequest {
   req: Request;
   env: Env;
   target: Target;
-  endpoint: "embeddings" | "speech" | "transcriptions";
+  endpoint: ExtraEndpoint;
 }
 
 /** One extra endpoint, answered by the vendor it is routed to. */

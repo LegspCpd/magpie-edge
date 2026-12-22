@@ -59,3 +59,32 @@ describe("embeddings and speech", () => {
     expect(new Uint8Array(await answer.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
   });
 });
+
+describe("an image or a rerank request", () => {
+  const call = async (path: string, provider: Record<string, unknown>, body: Record<string, unknown>) => {
+    const store = new MemoryStore();
+    await store.put("providers.json", [provider]);
+    let asked = "";
+    const answer = await handle({
+      now: () => NOW,
+      request: new Request(`https://gw.example${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify(body),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a" },
+      store,
+      upstream: (async (input: RequestInfo | URL) => {
+        asked = String(input);
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch,
+    });
+    return { asked, status: answer.status };
+  };
+
+  it("goes to the model's provider on its own path", async () => {
+    const provider = { id: "draw", name: "Draw", base: { chat: "https://draw.example/v1" }, api: "chat", key: "k", models: [{ id: "paint" }], enabled: true };
+    expect((await call("/v1/images/generations", provider, { model: "draw/paint", prompt: "a bird" })).asked).toBe("https://draw.example/v1/images/generations");
+    expect((await call("/v1/rerank", provider, { model: "draw/paint", query: "a", documents: ["b"] })).asked).toBe("https://draw.example/v1/rerank");
+  });
+});

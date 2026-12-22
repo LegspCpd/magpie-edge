@@ -313,9 +313,18 @@ async function route(req: Request, env: Env, path: string, url: URL): Promise<Re
 
   // The endpoints beside chat: a vector, an audio stream, a transcript. The
   // vendor's own answer is handed back as it came.
-  const extra = /^\/v1\/(embeddings|audio\/speech|audio\/transcriptions)$/.exec(path);
+  const extra = /^\/v1\/(embeddings|audio\/speech|audio\/transcriptions|images\/generations|rerank)$/.exec(path);
   if (req.method === "POST" && extra) {
-    const endpoint = (extra[1] === "embeddings" ? "embeddings" : extra[1] === "audio/speech" ? "speech" : "transcriptions") as "embeddings" | "speech" | "transcriptions";
+    const named = extra[1]!;
+    const endpoint = (named === "embeddings"
+      ? "embeddings"
+      : named === "audio/speech"
+        ? "speech"
+        : named === "audio/transcriptions"
+          ? "transcriptions"
+          : named === "images/generations"
+            ? "images"
+            : "rerank") as "embeddings" | "speech" | "transcriptions" | "images" | "rerank";
     const body = await readJson(req, 32 * 1024 * 1024);
     if (!body.ok) return json({ error: body.message }, body.status);
     const ref = String((body.value as Record<string, unknown>)["model"] ?? "");
