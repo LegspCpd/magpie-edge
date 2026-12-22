@@ -50,7 +50,7 @@ rest are this port's to answer.
 | 9368 | Gateway: a native Responses stream ending with [DONE] can be recorded as successful without a termin | **fixed** — a stream with no terminal event is a broken turn |
 | 9252 | Provider Test uses invalid publisher `google-vertex` for Gemini 4 models, returning 404 | not answered — it is a vendor's own adapter this port does not carry |
 | 9219 | 在magpie里已选择chatGPT的全部模型，但是模型选择器里并没有更新 | not answered — it is a vendor's own adapter this port does not carry |
-| 9195 | [Model B] returns HTTP 400 invalid_request_error on large multimodal requests | not answered yet — open in this port's surface |
+| 9195 | [Model B] returns HTTP 400 invalid_request_error on large multimodal requests | **fixed** — a multimodal turn may carry 24 MiB, and going over says why |
 | 8925 | [Pi] 模型面板的勾选没有同步到 Pi 的 `enabledModels`，勾上的模型在 Pi 的 `/model` 里选不到 | not answered — it is a vendor's own adapter this port does not carry |
 | 8830 | gateway: a client tool that can stand in for OpenCode Zen's `shell` is stubbed instead, and a stub-o | not answered — it is a vendor's own adapter this port does not carry |
 | 8758 | antigravity桥接之后model消失问题以及部分模型无思考级别选择 | not answered — it is a vendor's own adapter this port does not carry |

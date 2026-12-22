@@ -77,7 +77,10 @@ export async function handleCompletion(
 ): Promise<Response> {
   let catalog: Catalog = catalogIn;
   const started = env.now();
-  const body = await readJson(req);
+  // A multimodal turn can carry several screenshots: the cap is the largest
+  // this deployment takes, and going over it says so plainly rather than
+  // reading half a body and failing at the vendor (upstream #9195).
+  const body = await readJson(req, 24 * 1024 * 1024);
   if (!body.ok) return errorResponse(from, body.status, body.message);
   // The conversation the agent says this turn belongs to, when it says one.
   const session = sessionOf(req.headers, body.value);
