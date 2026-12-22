@@ -78,6 +78,24 @@ export function parseAnthropicRequest(body: unknown): IrRequest {
                 const part = asObject(rawInner);
                 const text = str(part.text);
                 if (text) inner.push({ type: "text", text });
+                // A tool that hands back a picture or a file keeps it here,
+                // where Anthropic allows one: a reader that dropped it made
+                // the next turn a 400 (upstream #7476).
+                if (str(part.type) === "image") {
+                  const source = asObject(part.source);
+                  if (str(source.type) === "base64") {
+                    inner.push({ type: "image", mediaType: str(source.media_type) ?? "image/png", data: str(source.data) });
+                  } else {
+                    const url = str(source.url);
+                    const image = url ? imageFromUrl(url) : undefined;
+                    if (image) inner.push(image);
+                  }
+                }
+                if (str(part.type) === "document") {
+                  const source = asObject(part.source);
+                  const name = str(part.title) ?? str(source.media_type) ?? "a file";
+                  inner.push({ type: "text", text: `[the tool returned a file: ${name}]` });
+                }
               }
             }
             parts.push({

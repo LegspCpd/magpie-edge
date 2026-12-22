@@ -6,7 +6,7 @@
  * that only looks like them.
  */
 import { describe, expect, it } from "vitest";
-import { buildAnthropicRequest, parseAnthropicResponse } from "../cloud-functions/lib/anthropic.js";
+import { buildAnthropicRequest, parseAnthropicRequest, parseAnthropicResponse } from "../cloud-functions/lib/anthropic.js";
 import { buildChatRequest, buildChatResponse, parseChatRequest, parseChatResponse, readChatStream } from "../cloud-functions/lib/chat.js";
 import { buildGeminiRequest, buildGeminiResponse, parseGeminiResponse } from "../cloud-functions/lib/gemini.js";
 import { buildResponsesRequest, parseResponsesRequest } from "../cloud-functions/lib/responses.js";
@@ -217,5 +217,34 @@ describe("a tool that hands back a picture", () => {
     const after = body.messages.at(-1)!;
     expect(after["role"]).toBe("user");
     expect(JSON.stringify(after)).toContain("data:image/png;base64,AAAA");
+  });
+});
+
+describe("a tool result that carries a picture or a file", () => {
+  it("keeps both, rather than dropping them", () => {
+    const ir = parseAnthropicRequest({
+      model: "m",
+      max_tokens: 16,
+      messages: [
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "shot", input: {} }] },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "t1",
+              content: [
+                { type: "text", text: "here" },
+                { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+                { type: "document", title: "report.pdf", source: { type: "base64", media_type: "application/pdf", data: "BBBB" } },
+              ],
+            },
+          ],
+        },
+      ],
+    } as never);
+    const result = ir.messages.flatMap((message) => message.parts).find((part) => part.type === "tool_result");
+    const kinds = result?.type === "tool_result" ? result.parts.map((part) => part.type) : [];
+    expect(kinds).toEqual(["text", "image", "text"]);
   });
 });
