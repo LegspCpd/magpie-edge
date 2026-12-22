@@ -268,6 +268,14 @@ one answers 401 or 429, rests *that key* rather than the whole provider — the
 next request starts on another. A credit or quota failure still rests the
 provider, because it is the account's.
 
+## The endpoints beside chat
+
+`/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`,
+`/v1/images/generations` and `/v1/rerank` are served the way the original
+serves them: the body goes to the model's own provider with that provider's
+key, and the vendor's answer — a vector, an audio stream, a page of images —
+comes back as it came rather than re-encoded.
+
 ## A sign-in, imported once
 
 A vendor plugin in the desktop app opens the vendor's own page and signs in
