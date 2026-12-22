@@ -164,7 +164,9 @@ export function buildResponsesRequest(ir: IrRequest, model: string): Json {
     const choice = ir.toolChoice;
     if (choice) body.tool_choice = choice.mode === "tool" ? { type: "function", name: choice.name } : choice.mode;
   }
-  if (ir.maxTokens !== undefined) body.max_output_tokens = ir.maxTokens;
+  // A reply asked to be shorter than the API allows is asked for the least it
+  // takes: `max_output_tokens: 1` is a 400 (upstream #6069).
+  if (ir.maxTokens !== undefined) body.max_output_tokens = Math.max(16, Math.round(ir.maxTokens));
   if (ir.temperature !== undefined) body.temperature = ir.temperature;
   if (ir.topP !== undefined) body.top_p = ir.topP;
   if (ir.reasoningEffort) body.reasoning = { effort: ir.reasoningEffort, summary: "auto" };

@@ -178,3 +178,10 @@ describe("a stream that gives every tool call index 0", () => {
     expect(args.get(1)).toBe('{"p":"b.ts"}');
   });
 });
+
+describe("a reply asked for fewer tokens than the API allows", () => {
+  it("asks for the least it takes", () => {
+    const body = buildResponsesRequest({ model: "m", messages: [], system: [], tools: [], stop: [], stream: false, maxTokens: 1 } as never, "m") as Record<string, unknown>;
+    expect(body["max_output_tokens"]).toBe(16);
+  });
+});

@@ -890,7 +890,19 @@ function modelList(providers: Provider[], groups: Group[], url: URL): unknown {
       data.push({ id: `${provider.id}/${model.id}`, object: "model", created, owned_by: provider.id, name: model.name ?? model.id });
     }
   }
+  // A group whose members are all switched off serves nothing, so it is not
+  // offered as a model (upstream #7602).
+  const serves = (member: string): boolean => {
+    if (member.startsWith("group/")) {
+      const inner = groups.find((group) => group.id === member.slice("group/".length));
+      return inner ? inner.members.some(serves) : false;
+    }
+    const [providerId, modelId] = member.split("/");
+    const provider = providers.find((entry) => entry.id === providerId);
+    return Boolean(provider?.enabled && (!modelId || provider.models.some((model) => model.id === modelId)));
+  };
   for (const group of groups) {
+    if (!group.members.some(serves)) continue;
     data.push({ id: `group/${group.id}`, object: "model", created, owned_by: "group", name: group.name ?? group.id });
   }
   // Claude Code asks with a `limit` and reads `data`; Gemini CLI reads `models`.
