@@ -248,3 +248,15 @@ describe("a tool result that carries a picture or a file", () => {
     expect(kinds).toEqual(["text", "image", "text"]);
   });
 });
+
+describe("a model whose own id carries a slash", () => {
+  it("is matched whole, not read as provider/model", async () => {
+    const { resolveModel } = await import("../cloud-functions/lib/model.js");
+    const providers = [
+      { id: "kimi", name: "Kimi", base: { chat: "https://k.example/v1" }, api: "chat", models: [{ id: "kimi-k3" }], enabled: true },
+      { id: "qwen", name: "Qwen", base: { chat: "https://q.example/v1" }, api: "chat", models: [{ id: "kimi/kimi-k3.1-pro" }], enabled: true },
+    ] as never[];
+    const resolved = resolveModel("kimi/kimi-k3.1-pro", providers, []);
+    expect(resolved.targets.map((target) => `${target.provider.id}|${target.model}`)).toEqual(["qwen|kimi/kimi-k3.1-pro"]);
+  });
+});

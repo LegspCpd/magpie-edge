@@ -66,6 +66,18 @@ export function resolveModel(ref: string, providers: Provider[], groups: Group[]
     return { asked, targets, group };
   }
 
+  // A model whose own id carries a slash (`kimi/kimi-k3.1-pro`, a relay's
+  // pass-through of another maker's model) is matched whole before the ref is
+  // read as provider/model: otherwise the first segment would be taken for a
+  // provider and the request would go somewhere the model is not (upstream
+  // #10597).
+  const whole: Target[] = [];
+  for (const provider of providers) {
+    if (!provider.enabled) continue;
+    if (provider.models.some((model) => model.id === clean)) whole.push({ provider, model: clean });
+  }
+  if (whole.length > 0) return { asked, targets: whole };
+
   const hit = providerModel(clean, providers);
   if (hit) return { asked, targets: [hit] };
 
