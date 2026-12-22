@@ -379,14 +379,48 @@ async function attemptOnce(
     const text = await res.text().catch(() => "");
     const kind = classify(res.status, text);
     const message = upstreamMessage(text) || `${target.provider.id} answered ${res.status}`;
-    return {
-      ok: false,
-      status: res.status,
-      message,
-      kind,
-      retryAfter: res.headers.get("retry-after"),
-      clientFault: kind === "bad_request",
-    };
+    // A vendor that refuses a parameter this model does not take is asked
+    // again without it, once: temperature on a reasoning model, a penalty, a
+    // thinking block (upstream #6388, #9471, #7781).
+    if (kind === "bad_request") {
+      const drop = refusedParameter(text);
+      if (drop) {
+        try {
+          const body = JSON.parse(new TextDecoder().decode(payload)) as Record<string, unknown>;
+          if (Object.prototype.hasOwnProperty.call(body, drop)) {
+            delete body[drop];
+            const again = await env.upstream(url, {
+              method: "POST",
+              headers,
+              body: new TextEncoder().encode(JSON.stringify(body)) as unknown as BodyInit,
+              signal: AbortSignal.timeout(askingStream ? STREAM_TIMEOUT_MS : WHOLE_TIMEOUT_MS),
+            });
+            if (again.ok) res = again;
+            else
+              return {
+                ok: false,
+                status: again.status,
+                message: upstreamMessage(await again.text().catch(() => "")) || `${target.provider.id} answered ${again.status}`,
+                kind: classify(again.status, ""),
+                retryAfter: again.headers.get("retry-after"),
+                clientFault: true,
+              };
+          }
+        } catch {
+          // bytes that are not JSON have no parameter to drop
+        }
+      }
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        message,
+        kind,
+        retryAfter: res.headers.get("retry-after"),
+        clientFault: kind === "bad_request",
+      };
+    }
   }
 
   const headersOut = {
@@ -602,6 +636,22 @@ async function collectStream(events: AsyncIterable<IrStreamEvent>, model: string
     finish,
     usage,
   };
+}
+
+/**
+ * The parameter a vendor refused, when its words name one this gateway sends:
+ * `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking`.
+ */
+function refusedParameter(text: string): string | undefined {
+  const words = text.toLowerCase();
+  if (!/unsupported|not support|invalid|unrecognized|unknown|not allowed|does not accept/.test(words)) return undefined;
+  for (const name of ["temperature", "top_p", "presence_penalty", "frequency_penalty", "thinking", "reasoning"]) {
+    if (words.includes(name)) {
+      // A body field is the protocol's spelling of it, not the message's.
+      return name === "reasoning" ? "reasoning_effort" : name;
+    }
+  }
+  return undefined;
 }
 
 /** A one-token turn on the provider a session will use, whose answer is thrown away. */

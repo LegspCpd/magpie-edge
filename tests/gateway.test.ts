@@ -484,3 +484,37 @@ describe("a vendor's own limits", () => {
     expect(seen).toContain("error");
   });
 });
+
+describe("a vendor that refuses a parameter", () => {
+  it("is asked again without it, once", async () => {
+    const store = new MemoryStore();
+    const bodies: Record<string, unknown>[] = [];
+    const answer = await handle({
+      now: () => Date.UTC(2026, 11, 21, 12),
+      request: new Request("https://gw.example/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", temperature: 0.2, messages: [{ role: "user", content: "hi" }] }),
+      }),
+      env: { MAGPIE_KEYS: KEY, MAGPIE_PROVIDERS: "deepseek=sk-a" },
+      store,
+      upstream: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as Record<string, unknown>;
+        bodies.push(body);
+        if ("temperature" in body) {
+          return new Response(JSON.stringify({ error: { message: "Unsupported parameter: temperature is not supported for this model" } }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(answer.status).toBe(200);
+    expect(bodies).toHaveLength(2);
+    expect("temperature" in bodies[1]!).toBe(false);
+  });
+});
