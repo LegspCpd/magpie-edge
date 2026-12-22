@@ -253,12 +253,17 @@ export async function listModels(req: Request, env: Env, pool: ProviderPool): Pr
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      return json({ models: [], error: messageOf(text) || `${res.status} from ${id}`, millis: Date.now() - started }, 200);
+      // A plan endpoint that serves models but no list (`…/plan/v3` on Tencent
+      // Cloud) still has the models the preset names: they are offered rather
+      // than nothing (upstream #9686).
+      const held = (provider?.models ?? []).map((model) => ({ id: model.id }));
+      return json({ models: held, error: messageOf(text) || `${res.status} from ${id}`, millis: Date.now() - started }, 200);
     }
     const models = await modelsOf(res, protocol);
     return json({ models, millis: Date.now() - started }, 200);
   } catch (e) {
-    return json({ models: [], error: (e as Error).message, millis: Date.now() - started }, 200);
+    const held = (provider?.models ?? []).map((model) => ({ id: model.id }));
+    return json({ models: held, error: (e as Error).message, millis: Date.now() - started }, 200);
   }
 }
 
