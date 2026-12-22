@@ -986,6 +986,11 @@ function upstreamHeaders(clientReq: Request, target: Target, protocol: Protocol,
     const beta = clientReq.headers.get("anthropic-beta");
     if (beta) headers.set("anthropic-beta", beta);
   }
+  // A client that asks for reasoning to be included says so with a header the
+  // vendor's own CLI sends: it is carried through, so a reconnected turn is
+  // shaped as the first one was (upstream #10665).
+  const include = clientReq.headers.get("x-reasoning-included");
+  if (include) headers.set("x-reasoning-included", include);
   for (const [name, value] of Object.entries(target.provider.headers ?? {})) headers.set(name, value);
   headers.set("user-agent", clientReq.headers.get("user-agent") ?? "magpie-edge");
   return headers;

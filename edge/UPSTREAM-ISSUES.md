@@ -11,7 +11,7 @@ rest are this port's to answer.
 
 - open upstream issues: 7429
 - of the newest 300, those inside a gateway's surface: 153
-- fixed here so far: 19 (10180, 10597, 6069, 6388, 6461, 7476, 7602, 7781, 8558, 9368, 9471, 9566, 9637, 10417, 11019, 11020, 11023, 11028, and the empty-reply failover)
+- fixed here so far: 20 (10180, 10665, 10597, 6069, 6388, 6461, 7476, 7602, 7781, 8558, 9368, 9471, 9566, 9637, 10417, 11019, 11020, 11023, 11028, and the empty-reply failover)
 
 | # | issue | this port |
 | --- | --- | --- |
